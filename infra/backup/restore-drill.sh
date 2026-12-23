@@ -87,7 +87,12 @@ main() {
     command -v "${cmd}" >/dev/null 2>&1 || { echo "ERROR: Required command '${cmd}' not found." >&2; exit 1; }
   done
 
-  TMP_DUMP="$(mktemp "${TMPDIR:-/tmp}/vitalcare_restore_XXXXXX.dump")"
+  # Keep decrypted dump on disk (not /tmp tmpfs) to avoid OOM on 1 GB Azure B1s VMs.
+  local tmp_dir="${RESTORE_TMP_DIR:-/var/backups/vitalcare}"
+  if [[ ! -d "${tmp_dir}" || ! -w "${tmp_dir}" ]]; then
+    tmp_dir="${TMPDIR:-/tmp}"
+  fi
+  TMP_DUMP="$(mktemp "${tmp_dir}/vitalcare_restore_XXXXXX.dump")"
   local start_ts
   start_ts="$(date -u +%s)"
 

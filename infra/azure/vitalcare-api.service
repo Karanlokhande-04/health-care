@@ -11,7 +11,7 @@ User=vitalcare
 Group=vitalcare
 WorkingDirectory=/opt/vitalcare/apps/api
 EnvironmentFile=/etc/vitalcare/api.env
-ExecStart=/usr/bin/node --max-old-space-size=256 /opt/vitalcare/apps/api/dist/server.js
+ExecStart=/usr/bin/node --max-old-space-size=192 /opt/vitalcare/apps/api/dist/server.js
 
 # Process lifecycle & restart policy
 Restart=always
@@ -21,8 +21,8 @@ KillSignal=SIGTERM
 
 # Strict memory guardrails for Azure B1s (1 GB total RAM)
 MemoryAccounting=true
-MemoryHigh=256M
-MemoryMax=300M
+MemoryHigh=280M
+MemoryMax=384M
 CPUAccounting=true
 
 # Security hardening

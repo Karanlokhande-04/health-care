@@ -27,7 +27,9 @@ MONITOR_STATE_DIR="/var/lib/vitalcare-monitor"
 SERVICE_SRC="${SCRIPT_DIR}/vitalcare-api.service"
 SERVICE_DST="/etc/systemd/system/vitalcare-api.service"
 NODE_MAJOR="${NODE_MAJOR:-22}"
-SKIP_UFW_ENABLE="${SKIP_UFW_ENABLE:-0}"
+# Safe default: prepare UFW deny-all rules WITHOUT locking out SSH before Cloudflare Tunnel is verified.
+# Pass SKIP_UFW_ENABLE=0 only after confirming Cloudflare Zero Trust Tunnel / Serial Console access.
+SKIP_UFW_ENABLE="${SKIP_UFW_ENABLE:-1}"
 
 log() {
   printf '[%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*"
@@ -189,14 +191,14 @@ log_timezone = 'UTC'
 
 # Memory (strictly capped for 1 GB total RAM alongside Node API & OS)
 shared_buffers = 128MB
-work_mem = 4MB
+work_mem = 2MB
 maintenance_work_mem = 32MB
 effective_cache_size = 384MB
 wal_buffers = 4MB
 huge_pages = off
 
-# Connections
-max_connections = 50
+# Connections (matched to API DB_POOL_MAX=10 + maintenance headroom)
+max_connections = 25
 
 # WAL & checkpoints (keep disk usage bounded on small B1s OS disk)
 min_wal_size = 80MB
@@ -208,7 +210,7 @@ password_encryption = scram-sha-256
 log_min_duration_statement = 1000
 EOF
   chmod 644 "${PG_TUNE_FILE}"
-  systemctl enable "postgresql@${PG_VERSION}-main" >/dev/null 2>&1 || systemctl enable postgresql
+  systemctl enable postgresql >/dev/null 2>&1 || systemctl enable "postgresql@${PG_VERSION}-main"
   systemctl restart postgresql
   log "PostgreSQL ${PG_VERSION} tuned and restarted."
 }
