@@ -34,6 +34,10 @@ export function AdminPage() {
   const [tempPassword, setTempPassword] = useState<string | null>(null);
   const [copiedTempPw, setCopiedTempPw] = useState(false);
 
+  // Change own password
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+
   const isAdmin = user?.role === 'ADMIN';
 
   const loadAll = useCallback(async () => {
@@ -113,6 +117,30 @@ export function AdminPage() {
       await loadAll();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Deactivate failed' });
+    }
+  };
+
+  const handleResetStaffPassword = async (id: string, name: string) => {
+    try {
+      const res = await opdApi.staff.resetPassword(id);
+      setTempPassword(res.temporaryPassword);
+      setCopiedTempPw(false);
+      setFeedback({ type: 'ok', text: `Password reset for ${name}; all existing sessions revoked.` });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Reset password failed' });
+    }
+  };
+
+  const handleChangeOwnPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await opdApi.auth.changePassword(curPw, newPw);
+      setCurPw('');
+      setNewPw('');
+      setFeedback({ type: 'ok', text: 'Your password was updated and all other sessions were revoked.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof ApiError ? `[${err.code}] ${err.message}` : 'Password change failed' });
     }
   };
 
@@ -209,6 +237,13 @@ export function AdminPage() {
             <button type="submit" className="op-btn-primary !py-1.5 !text-xs">Verify & Lock</button>
           </form>
         )}
+
+        <form onSubmit={handleChangeOwnPassword} className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 text-xs">
+          <span className="font-semibold text-slate-700">Change My Password:</span>
+          <input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} placeholder="Current password" className="op-input !w-40" />
+          <input type="password" required minLength={8} value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="New password (8+ chars)" className="op-input !w-44" />
+          <button type="submit" className="op-btn-secondary !py-1.5 !text-xs">Update Password</button>
+        </form>
       </div>
 
       {isAdmin && settings && (
@@ -274,9 +309,14 @@ export function AdminPage() {
                 {isAdmin && (
                   <td className="px-3 py-2 text-right">
                     {s.isActive && s.id !== user?.id && (
-                      <button type="button" onClick={() => void handleDeactivate(s.id, s.fullName)} className="op-btn-danger !px-2 !py-1 !text-[11px]">
-                        <UserX className="h-3 w-3" /> Deactivate
-                      </button>
+                      <div className="inline-flex gap-1">
+                        <button type="button" onClick={() => void handleResetStaffPassword(s.id, s.fullName)} className="op-btn-secondary !px-2 !py-1 !text-[11px]">
+                          Reset PW
+                        </button>
+                        <button type="button" onClick={() => void handleDeactivate(s.id, s.fullName)} className="op-btn-danger !px-2 !py-1 !text-[11px]">
+                          <UserX className="h-3 w-3" /> Deactivate
+                        </button>
+                      </div>
                     )}
                   </td>
                 )}

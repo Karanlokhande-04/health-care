@@ -11,6 +11,7 @@ import Fastify, {
 import {
   AuditLogQuerySchema,
   BumpPrioritySchema,
+  ChangePasswordSchema,
   CreateAddendumSchema,
   CreateAppointmentSchema,
   CreateDepartmentSchema,
@@ -532,6 +533,18 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return { mfaEnabled: true };
   });
 
+  app.post('/api/v1/auth/change-password', { preHandler: anyStaff }, async (req, reply) => {
+    const body = parseBody(ChangePasswordSchema, req.body, reply, req.id);
+    if (!body) return;
+    const valid = await verifyPassword(body.currentPassword, req.authUser!.passwordHash);
+    if (!valid) {
+      return sendError(reply, 401, ERROR_CODES.INVALID_CREDENTIALS, 'Current password is incorrect', req.id);
+    }
+    const newHash = await hashPassword(body.newPassword);
+    await repo.updateUserPassword(req.authUser!.id, newHash, actorFrom(req), 'AUTH_PASSWORD_CHANGED', req.authSession!.id);
+    return { ok: true };
+  });
+
   // --- Hospital Settings, Departments & Staff ---
   app.get('/api/v1/settings', { preHandler: anyStaff }, async () => repo.getHospitalSettings());
 
@@ -579,6 +592,18 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         return sendError(reply, 400, ERROR_CODES.BAD_REQUEST, 'You cannot deactivate your own active account', req.id);
       }
       return repo.deactivateStaff(req.params.id, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/staff/:id/reset-password',
+    { preHandler: adminOnly },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const tempPassword = generateOpaqueToken(12);
+      const newHash = await hashPassword(tempPassword);
+      await repo.updateUserPassword(req.params.id, newHash, actorFrom(req), 'STAFF_PASSWORD_RESET');
+      return { temporaryPassword: tempPassword };
     }
   );
 

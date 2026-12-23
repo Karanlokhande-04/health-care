@@ -441,6 +441,39 @@ export class PostgresOpdRepository implements OpdRepository {
     ]);
   }
 
+  async updateUserPassword(
+    userId: string,
+    passwordHash: string,
+    actor: AuditEntryInput,
+    action: string,
+    keepSessionId?: string
+  ): Promise<void> {
+    await this.withTx(async (client) => {
+      const res = await client.query('UPDATE users SET password_hash = $1 WHERE id = $2 RETURNING id', [
+        passwordHash,
+        userId,
+      ]);
+      if (res.rowCount === 0) throw createDomainError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found');
+      if (keepSessionId) {
+        await client.query(
+          'UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND id <> $2',
+          [userId, keepSessionId]
+        );
+      } else {
+        await client.query(
+          'UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+          [userId]
+        );
+      }
+      await this.insertAudit(client, {
+        ...actor,
+        action,
+        entityType: 'user',
+        entityId: userId,
+      });
+    });
+  }
+
   async createSession(input: {
     tokenHash: string;
     csrfTokenHash: string;

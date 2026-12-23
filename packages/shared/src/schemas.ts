@@ -69,6 +69,22 @@ export const EnableMfaSchema = z
   })
   .strict();
 
+export const ChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(200),
+    newPassword: z.string().min(8, 'New password must be at least 8 characters').max(200),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.newPassword === data.currentPassword) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['newPassword'],
+        message: 'New password must be different from current password',
+      });
+    }
+  });
+
 // --- Hospital Settings & Staff ---
 export const UpdateHospitalSettingsSchema = z
   .object({

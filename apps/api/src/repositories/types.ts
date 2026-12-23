@@ -98,6 +98,7 @@ export interface OpdRepository {
   findUserByEmail(email: string): Promise<AuthUserRecord | null>;
   findUserById(id: string): Promise<AuthUserRecord | null>;
   saveUserMfaSecret(userId: string, encryptedSecret: string, enabled: boolean): Promise<void>;
+  updateUserPassword(userId: string, passwordHash: string, actor: AuditEntryInput, action: string, keepSessionId?: string): Promise<void>;
   createSession(input: {
     tokenHash: string;
     csrfTokenHash: string;

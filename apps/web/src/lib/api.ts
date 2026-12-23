@@ -252,6 +252,8 @@ export const opdApi = {
     me: () => apiRequest<AuthSessionResponse>('/auth/me'),
     setupMfa: () => apiRequest<{ secret: string; otpauthUri: string }>('/auth/mfa/setup', { method: 'POST' }),
     enableMfa: (code: string) => apiRequest<{ mfaEnabled: boolean }>('/auth/mfa/enable', { method: 'POST', body: { code } }),
+    changePassword: (currentPassword: string, newPassword: string) =>
+      apiRequest<{ ok: boolean }>('/auth/change-password', { method: 'POST', body: { currentPassword, newPassword } }),
   },
   settings: {
     get: () => apiRequest<HospitalSettingsDto>('/settings'),
@@ -266,6 +268,7 @@ export const opdApi = {
     doctors: () => apiRequest<StaffDto[]>('/doctors'),
     create: (body: CreateStaffInput) => apiRequest<StaffDto>('/staff', { method: 'POST', body }),
     deactivate: (id: string) => apiRequest<StaffDto>(`/staff/${id}/deactivate`, { method: 'POST' }),
+    resetPassword: (id: string) => apiRequest<{ temporaryPassword: string }>(`/staff/${id}/reset-password`, { method: 'POST' }),
     updateDoctorPrefs: (body: { favoriteMedicines: FavoriteMedicine[]; noteTemplates: NoteTemplate[] }) =>
       apiRequest<StaffDto>('/doctors/me/preferences', { method: 'PUT', body }),
   },

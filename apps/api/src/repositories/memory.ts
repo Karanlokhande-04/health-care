@@ -299,6 +299,30 @@ export class MemoryOpdRepository implements OpdRepository {
     u.mfaEnabled = enabled;
   }
 
+  async updateUserPassword(
+    userId: string,
+    passwordHash: string,
+    actor: AuditEntryInput,
+    action: string,
+    keepSessionId?: string
+  ): Promise<void> {
+    const u = this.users.get(userId);
+    if (!u) throw createDomainError(404, ERROR_CODES.NOT_FOUND, 'Staff member not found');
+    u.passwordHash = passwordHash;
+    const now = new Date().toISOString();
+    for (const s of this.sessions.values()) {
+      if (s.userId === userId && !s.revokedAt && s.id !== keepSessionId) {
+        s.revokedAt = now;
+      }
+    }
+    await this.writeAuditLog({
+      ...actor,
+      action,
+      entityType: 'user',
+      entityId: userId,
+    });
+  }
+
   async createSession(input: {
     tokenHash: string;
     csrfTokenHash: string;
