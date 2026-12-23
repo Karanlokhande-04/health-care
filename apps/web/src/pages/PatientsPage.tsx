@@ -76,7 +76,10 @@ export function PatientsPage() {
   }, []);
 
   useEffect(() => {
-    void loadPatients(query);
+    const timer = setTimeout(() => {
+      void loadPatients(query);
+    }, 200);
+    return () => clearTimeout(timer);
   }, [loadPatients, query]);
 
   useEffect(() => {
@@ -209,7 +212,7 @@ export function PatientsPage() {
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                setParams(e.target.value ? { q: e.target.value } : {});
+                setParams(e.target.value ? { q: e.target.value } : {}, { replace: true });
               }}
               placeholder="Search UHID, +91 phone, or name…"
               className="op-input"

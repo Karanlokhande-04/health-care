@@ -193,8 +193,16 @@ export function AdminPage() {
               <button
                 type="button"
                 onClick={() => {
-                  void navigator.clipboard?.writeText(tempPassword);
-                  setCopiedTempPw(true);
+                  void (async () => {
+                    try {
+                      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+                      await navigator.clipboard.writeText(tempPassword);
+                      setCopiedTempPw(true);
+                    } catch {
+                      setCopiedTempPw(false);
+                      setFeedback({ type: 'err', text: 'Auto-copy blocked by browser — select and copy the password manually.' });
+                    }
+                  })();
                 }}
                 className="op-btn-primary !py-1 !text-xs"
               >

@@ -36,7 +36,13 @@ export function DoctorPage() {
   const [diagnosis, setDiagnosis] = useState('');
   const [advice, setAdvice] = useState('');
   const [followUpDays, setFollowUpDays] = useState('7');
-  const [items, setItems] = useState<PrescriptionItem[]>([]);
+  const [items, setItems] = useState<Array<PrescriptionItem & { _key: string }>>([]);
+  const [busy, setBusy] = useState(false);
+
+  const nextRowKey = () =>
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   // Vitals Entry
   const [systolic, setSystolic] = useState('');
@@ -78,7 +84,7 @@ export function DoctorPage() {
       setDiagnosis(detail.encounter?.diagnosis ?? '');
       setAdvice(detail.encounter?.advice ?? '');
       setFollowUpDays(detail.encounter?.followUpDays !== null && detail.encounter?.followUpDays !== undefined ? String(detail.encounter.followUpDays) : '7');
-      setItems(detail.encounter?.items ?? []);
+      setItems((detail.encounter?.items ?? []).map((it) => ({ ...it, _key: nextRowKey() })));
       setShowAddendum(false);
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Failed to open chart' });
@@ -98,7 +104,12 @@ export function DoctorPage() {
 
   const handleRecordVitals = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeApt) return;
+    if (!activeApt || busy) return;
+    if (!systolic && !diastolic && !pulse && !spo2 && !tempF && !weightKg) {
+      setFeedback({ type: 'err', text: 'Enter at least one vital measurement before logging.' });
+      return;
+    }
+    setBusy(true);
     try {
       const v = await opdApi.vitals.record({
         appointmentId: activeApt.id,
@@ -123,19 +134,23 @@ export function DoctorPage() {
       await loadQueue();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Vitals failed' });
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleSaveDraft = async (): Promise<EncounterDto | null> => {
-    if (!activeApt) return null;
+    if (!activeApt || busy) return null;
+    setBusy(true);
     try {
+      const cleanItems: PrescriptionItem[] = items.map(({ _key: _omit, ...rest }) => rest);
       const saved = await opdApi.encounters.saveDraft(activeApt.id, {
         chiefComplaint: chiefComplaint.trim() || undefined,
         clinicalNotes: clinicalNotes.trim() || undefined,
         diagnosis: diagnosis.trim() || undefined,
         advice: advice.trim() || undefined,
         followUpDays: followUpDays ? Number(followUpDays) : null,
-        items,
+        items: cleanItems,
       });
       setEncounter(saved);
       setFeedback({ type: 'ok', text: 'Draft saved.' });
@@ -143,6 +158,8 @@ export function DoctorPage() {
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? `[${err.code}] ${err.message}` : 'Save failed' });
       return null;
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -180,7 +197,7 @@ export function DoctorPage() {
 
   const addQuickMedicine = (med: FavoriteMedicine) => {
     if (isLocked) return;
-    setItems((prev) => [...prev, { ...med }]);
+    setItems((prev) => [...prev, { ...med, _key: nextRowKey() }]);
   };
 
   const favMeds = doctorProfile?.doctorProfile?.favoriteMedicines ?? [];
@@ -290,7 +307,7 @@ export function DoctorPage() {
                 <input type="number" placeholder="SpO2 %" value={spo2} onChange={(e) => setSpo2(e.target.value)} className="op-input tabular-nums" />
                 <input type="number" step="0.1" placeholder="Temp °F" value={tempF} onChange={(e) => setTempF(e.target.value)} className="op-input tabular-nums" />
                 <input type="number" step="0.1" placeholder="Wt kg" value={weightKg} onChange={(e) => setWeightKg(e.target.value)} className="op-input tabular-nums" />
-                <button type="submit" className="op-btn-secondary">Log Vitals</button>
+                <button type="submit" disabled={busy} className="op-btn-secondary">{busy ? 'Saving…' : 'Log Vitals'}</button>
               </form>
               {vitalsList[0] && (
                 <div className={`mt-2 text-xs tabular-nums ${vitalsList[0].isCritical ? 'font-bold text-rose-800' : 'text-slate-600'}`}>
@@ -349,6 +366,7 @@ export function DoctorPage() {
                       setItems((prev) => [
                         ...prev,
                         {
+                          _key: nextRowKey(),
                           medicineName: '',
                           dosage: '',
                           timingMorning: true,
@@ -398,7 +416,7 @@ export function DoctorPage() {
                       <tr><td colSpan={6} className="px-2 py-3 text-center text-slate-400">No medicines added.</td></tr>
                     ) : (
                       items.map((it, idx) => (
-                        <tr key={idx}>
+                        <tr key={it._key}>
                           <td className="px-2 py-1.5">
                             <input
                               type="text"

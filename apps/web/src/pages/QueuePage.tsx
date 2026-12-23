@@ -60,9 +60,10 @@ export function QueuePage() {
   const [walkInDoctorId, setWalkInDoctorId] = useState('');
   const [visitSource, setVisitSource] = useState<VisitSource>('WALK_IN');
   const [scheduledTime, setScheduledTime] = useState(() => {
-    const now = new Date();
-    now.setMinutes(Math.ceil(now.getMinutes() / 15) * 15, 0, 0);
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const roundedMins = Math.ceil(istNow.getUTCMinutes() / 15) * 15;
+    istNow.setUTCMinutes(roundedMins, 0, 0);
+    return `${String(istNow.getUTCHours()).padStart(2, '0')}:${String(istNow.getUTCMinutes()).padStart(2, '0')}`;
   });
   const [walkInNotes, setWalkInNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -90,13 +91,13 @@ export function QueuePage() {
       ]);
       setDoctors(docs);
       setRows(apts);
-      if (!walkInDoctorId && docs[0]) setWalkInDoctorId(docs[0].id);
+      setWalkInDoctorId((cur) => cur || docs[0]?.id || '');
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Failed to load queue' });
     } finally {
       setLoading(false);
     }
-  }, [date, doctorFilter, statusFilter, walkInDoctorId]);
+  }, [date, doctorFilter, statusFilter]);
 
   useEffect(() => {
     void loadData();
@@ -161,7 +162,9 @@ export function QueuePage() {
       }
 
       const [hh, mm] = scheduledTime.split(':').map(Number);
-      const localDate = new Date(`${date}T${String(hh || 9).padStart(2, '0')}:${String(mm || 0).padStart(2, '0')}:00+05:30`);
+      const safeH = Number.isFinite(hh) ? hh : 9;
+      const safeM = Number.isFinite(mm) ? mm : 0;
+      const localDate = new Date(`${date}T${String(safeH).padStart(2, '0')}:${String(safeM).padStart(2, '0')}:00+05:30`);
       const apt = await opdApi.appointments.create(
         {
           doctorId: walkInDoctorId,

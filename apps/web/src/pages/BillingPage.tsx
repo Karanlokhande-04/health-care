@@ -45,7 +45,21 @@ export function BillingPage() {
 
   // Print Target
   const [printTarget, setPrintTarget] = useState<InvoiceDto | null>(null);
+  const [printTick, setPrintTick] = useState(0);
   const [showReport, setShowReport] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (printTick === 0) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => window.print());
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [printTick]);
 
   const loadData = useCallback(async () => {
     try {
@@ -79,10 +93,12 @@ export function BillingPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!selectedPatient) {
       setFeedback({ type: 'err', text: 'Select a patient first.' });
       return;
     }
+    setSubmitting(true);
     const payments: Array<{ method: PaymentMethod; amountInr: number; utrReference?: string }> = [];
     if (Number(cashAmt) > 0) payments.push({ method: 'CASH', amountInr: Number(cashAmt) });
     if (Number(upiAmt) > 0) payments.push({ method: 'UPI', amountInr: Number(upiAmt), utrReference: upiUtr.trim() });
@@ -112,6 +128,8 @@ export function BillingPage() {
       await loadData();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? `[${err.code}] ${err.message}` : 'Billing failed' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -133,7 +151,7 @@ export function BillingPage() {
     try {
       const updated = await opdApi.invoices.reprint(inv.id);
       setPrintTarget(updated);
-      setTimeout(() => window.print(), 100);
+      setPrintTick((t) => t + 1);
       await loadData();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Reprint failed' });
@@ -181,7 +199,7 @@ export function BillingPage() {
         <div className={`op-card p-4 ${showReport ? 'print:block' : 'no-print'}`}>
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-bold text-slate-900">End-of-Day Cash Drawer Summary ({drawer.date})</h2>
-            <button type="button" onClick={() => { setPrintTarget(null); setShowReport(true); setTimeout(() => window.print(), 100); }} className="no-print op-btn-secondary !py-1 !text-[11px]">
+            <button type="button" onClick={() => { setPrintTarget(null); setShowReport(true); setPrintTick((t) => t + 1); }} className="no-print op-btn-secondary !py-1 !text-[11px]">
               <Printer className="h-3.5 w-3.5" /> Print Shift Report
             </button>
           </div>
@@ -335,7 +353,7 @@ export function BillingPage() {
 
             <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
               <button type="button" onClick={() => setShowCreate(false)} className="op-btn-secondary">Cancel</button>
-              <button type="submit" className="op-btn-primary">Issue Sequential Receipt</button>
+              <button type="submit" disabled={submitting} className="op-btn-primary">{submitting ? 'Issuing…' : 'Issue Sequential Receipt'}</button>
             </div>
           </form>
         </div>
