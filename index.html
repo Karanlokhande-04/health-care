@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="VitalCare Clinic — Modern, connected healthcare. Book in-person or video appointments, manage records, track vitals, and access 24/7 emergency care." />
+    <meta name="theme-color" content="#0f766e" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#134e4a" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="VitalCare" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='36' fill='%230f766e'/%3E%3Cpath d='M90 45v90M45 90h90' stroke='white' stroke-width='14' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M16 8v16M8 16h16' stroke='white' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="preload" as="video" type="video/mp4" href="/assets/welcome.mp4" />
+    <title>VitalCare Clinic — Connected Healthcare for Everyone</title>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "MedicalClinic",
+      "name": "VitalCare Clinic",
+      "description": "Modern, connected healthcare clinic offering primary care, emergency services, mental health, cardiology, pediatrics, and diagnostics.",
+      "url": "https://vitalcareclinic.com",
+      "logo": "https://vitalcareclinic.com/icon-512.png",
+      "telephone": "+1-415-555-0911",
+      "email": "care@vitalcareclinic.com",
+      "address": {
+        "@type": "PostalAddress",
+        "streetAddress": "450 Wellness Plaza, Suite 100",
+        "addressLocality": "San Francisco",
+        "addressRegion": "CA",
+        "postalCode": "94102",
+        "addressCountry": "US"
+      },
+      "openingHoursSpecification": [
+        {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+          "opens": "07:00",
+          "closes": "21:00"
+        }
+      ],
+      "medicalSpecialty": ["Primary Care", "Emergency Medicine", "Cardiology", "Psychiatry", "Pediatrics", "Diagnostics"],
+      "priceRange": "$$",
+      "acceptsReservations": true
+    }
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+    <noscript>
+      <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:1rem;text-align:center;background:#f8fafc;color:#1e293b;font-family:system-ui,sans-serif">
+        <div style="max-width:400px">
+          <div style="font-size:4rem;margin-bottom:1rem">⚕️</div>
+          <h1 style="font-size:1.5rem;font-weight:700;margin-bottom:0.5rem">JavaScript Required</h1>
+          <p style="color:#64748b;line-height:1.6">VitalCare Clinic requires JavaScript to function. Please enable JavaScript in your browser settings to access all features including appointment booking, lab results, and telehealth.</p>
+        </div>
+      </div>
+    </noscript>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

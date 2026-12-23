@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://vitalcareclinic.com/sitemap.xml
+
+Disallow: /_vite/
+Disallow: /api/
