@@ -113,14 +113,21 @@
     display: none !important;
   }
 
-  .print-only {
-    display: block !important;
+  main {
+    padding: 0 !important;
   }
 
   .op-card {
     border-color: #94a3b8 !important;
     box-shadow: none !important;
     break-inside: avoid;
+  }
+
+  .print-a4,
+  .print-a5,
+  .print-80mm {
+    border: none !important;
+    box-shadow: none !important;
   }
 
   /* A4 Prescription (210mm x 297mm) */

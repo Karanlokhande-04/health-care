@@ -31,6 +31,8 @@ export function AdminPage() {
   const [sPass, setSPass] = useState('');
   const [sNmc, setSNmc] = useState('');
   const [sDisc, setSDisc] = useState('100');
+  const [tempPassword, setTempPassword] = useState<string | null>(null);
+  const [copiedTempPw, setCopiedTempPw] = useState(false);
 
   const isAdmin = user?.role === 'ADMIN';
 
@@ -76,22 +78,28 @@ export function AdminPage() {
   const handleCreateStaff = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      await opdApi.staff.create({
+      const res = await opdApi.staff.create({
         fullName: sName.trim(),
         email: sEmail.trim(),
         role: sRole,
-        password: sPass,
+        password: sPass || undefined,
         maxDiscountInr: Number(sDisc || 0),
         ...(sRole === 'DOCTOR' ? { nmcRegNumber: sNmc.trim() } : {}),
         consultationFeeInr: 500,
         followUpFreeDays: 7,
         slotDurationMinutes: 15,
       });
+      // API returns { ...staff, temporaryPassword? } when auto-generated
+      const temp = (res as StaffDto & { temporaryPassword?: string }).temporaryPassword;
+      if (temp) {
+        setTempPassword(temp);
+        setCopiedTempPw(false);
+      }
       setSName('');
       setSEmail('');
       setSPass('');
       setSNmc('');
-      setFeedback({ type: 'ok', text: 'Staff account created.' });
+      setFeedback({ type: 'ok', text: temp ? 'Staff account created. Temporary password shown once.' : 'Staff account created.' });
       await loadAll();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? `[${err.code}] ${err.message}` : 'Create staff failed' });
@@ -140,6 +148,42 @@ export function AdminPage() {
       {feedback && (
         <div className={`rounded border px-3 py-2 text-xs font-medium ${feedback.type === 'ok' ? 'border-emerald-300 bg-emerald-50 text-emerald-900' : 'border-rose-300 bg-rose-50 text-rose-900'}`}>
           {feedback.text}
+        </div>
+      )}
+
+      {tempPassword && (
+        <div role="alert" className="rounded border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-bold">Temporary Password — Shown once only</p>
+              <p className="text-[11px] text-amber-800">Share securely with staff now. It is never stored in browser storage and cannot be retrieved again.</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <code className="rounded border border-amber-300 bg-white px-2.5 py-1 font-mono text-xs font-bold select-all">
+                {tempPassword}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(tempPassword);
+                  setCopiedTempPw(true);
+                }}
+                className="op-btn-primary !py-1 !text-xs"
+              >
+                {copiedTempPw ? 'Copied!' : 'Copy'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTempPassword(null);
+                  setCopiedTempPw(false);
+                }}
+                className="op-btn-secondary !py-1 !text-xs"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -193,7 +237,7 @@ export function AdminPage() {
                 <option value="RECEPTION">RECEPTION</option>
                 <option value="ADMIN">ADMIN</option>
               </select>
-              <input type="password" required minLength={8} value={sPass} onChange={(e) => setSPass(e.target.value)} placeholder="Password (8+)" className="op-input" />
+              <input type="password" value={sPass} onChange={(e) => setSPass(e.target.value)} placeholder="Password (optional, auto-generated if blank)" className="op-input" />
               <input type="number" min={0} value={sDisc} onChange={(e) => setSDisc(e.target.value)} placeholder="Max Disc ₹" className="op-input tabular-nums" />
             </div>
             {sRole === 'DOCTOR' && (
