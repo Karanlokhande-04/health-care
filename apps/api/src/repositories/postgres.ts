@@ -4,6 +4,7 @@ import {
   evaluateCriticalVitals,
   formatReceiptNumber,
   formatUhid,
+  normalizeIndianPhone,
   type AppointmentDto,
   type AuditLogDto,
   type BumpPriority,
@@ -70,8 +71,22 @@ function toIso(val: unknown): string {
 
 function toDateStr(val: unknown): string | null {
   if (!val) return null;
-  if (val instanceof Date) return val.toISOString().slice(0, 10);
-  return String(val).slice(0, 10);
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getUTCFullYear();
+    const m = String(parsed.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return s.slice(0, 10);
 }
 
 function num(val: unknown): number {
@@ -557,12 +572,18 @@ export class PostgresOpdRepository implements OpdRepository {
   }
 
   async findPotentialDuplicates(input: { phone?: string; fullName: string }): Promise<PatientDto[]> {
+    const rawPhone = input.phone?.trim() || null;
+    const normalizedPhone = rawPhone ? normalizeIndianPhone(rawPhone) ?? rawPhone : null;
+    const trimmedName = input.fullName.trim();
     const res = await this.pool.query(
       `SELECT * FROM patients
         WHERE deleted_at IS NULL
-          AND (($1::text IS NOT NULL AND phone = $1) OR lower(full_name) = lower($2))
+          AND (
+            ($1::text IS NOT NULL AND (phone = $1 OR ($3::text IS NOT NULL AND phone = $3)))
+            OR ($2::text <> '' AND lower(full_name) = lower($2))
+          )
         LIMIT 10`,
-      [input.phone ?? null, input.fullName.trim()]
+      [normalizedPhone, trimmedName, rawPhone]
     );
     return res.rows.map((r) => this.mapPatient(r));
   }
@@ -585,13 +606,16 @@ export class PostgresOpdRepository implements OpdRepository {
         const seq = await this.nextSequence(client, 'uhid_main');
         uhid = formatUhid(prefix, seq);
       }
+      const normalizedPhone = input.phone
+        ? normalizeIndianPhone(input.phone) ?? input.phone.trim()
+        : null;
       const res = await client.query(
         `INSERT INTO patients (uhid, full_name, phone, email, dob, approx_age_years, dob_is_estimated, sex, blood_group, allergy_state, allergies, is_unknown_emergency, consent_recorded_at, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
         [
           uhid,
           input.fullName,
-          input.phone ?? null,
+          normalizedPhone,
           input.email ?? null,
           input.dob ?? null,
           input.approxAgeYears ?? null,
@@ -622,6 +646,10 @@ export class PostgresOpdRepository implements OpdRepository {
       const oldRes = await client.query('SELECT * FROM patients WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [id]);
       if (!oldRes.rows[0]) throw createDomainError(404, ERROR_CODES.NOT_FOUND, 'Patient not found');
       const old = this.mapPatient(oldRes.rows[0]);
+      const normalizedPhone =
+        input.phone !== undefined && input.phone !== null
+          ? normalizeIndianPhone(input.phone) ?? input.phone.trim()
+          : null;
       const res = await client.query(
         `UPDATE patients SET
           full_name = COALESCE($1, full_name),
@@ -636,7 +664,7 @@ export class PostgresOpdRepository implements OpdRepository {
          WHERE id = $14 RETURNING *`,
         [
           input.fullName ?? null,
-          input.phone ?? null,
+          normalizedPhone,
           input.email !== undefined,
           input.email ?? null,
           input.dob !== undefined,

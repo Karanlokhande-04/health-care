@@ -225,6 +225,9 @@ setup_firewall() {
   if [[ "${SKIP_UFW_ENABLE}" == "1" ]]; then
     log "SKIP_UFW_ENABLE=1 set: UFW rules configured but NOT enabled. Run 'ufw --force enable' after verifying Cloudflare Tunnel/Serial Console access."
   else
+    if ! systemctl is-active --quiet cloudflared; then
+      die "cloudflared is not active — refusing to enable UFW with 0 inbound ports (risk of SSH lockout). Start cloudflared first or keep SKIP_UFW_ENABLE=1."
+    fi
     ufw --force enable >/dev/null
     ufw status verbose
     log "UFW enabled with 0 inbound ports open."

@@ -9,15 +9,16 @@ import { DoctorPage } from '@/pages/DoctorPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { PatientsPage } from '@/pages/PatientsPage';
 import { QueuePage } from '@/pages/QueuePage';
+import { TokenBoardPage } from '@/pages/TokenBoardPage';
 import { WorkbenchHomePage } from '@/pages/WorkbenchHomePage';
 
-function ProtectedRoute({ children }: { children: ReactNode }) {
+function ProtectedRoute({ children, bare = false }: { children: ReactNode; bare?: boolean }) {
   const { user, loading } = useAuth();
   const location = useLocation();
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs text-slate-500">
+      <div className="flex min-h-screen items-center justify-center bg-[#f5f2ec] text-xs font-medium text-[#58635f]">
         Verifying session…
       </div>
     );
@@ -27,7 +28,25 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
     return <Navigate to="/login" state={{ from: `${location.pathname}${location.search}` }} replace />;
   }
 
-  return <WorkbenchLayout>{children}</WorkbenchLayout>;
+  return bare ? <>{children}</> : <WorkbenchLayout>{children}</WorkbenchLayout>;
+}
+
+function StatusRoute() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f5f2ec] text-xs font-medium text-[#58635f]">
+        Checking status…
+      </div>
+    );
+  }
+  return user ? (
+    <WorkbenchLayout>
+      <WorkbenchHomePage />
+    </WorkbenchLayout>
+  ) : (
+    <WorkbenchHomePage standalone />
+  );
 }
 
 export function App() {
@@ -37,7 +56,8 @@ export function App() {
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
-            <Route path="/status" element={<WorkbenchLayout><WorkbenchHomePage /></WorkbenchLayout>} />
+            <Route path="/status" element={<StatusRoute />} />
+            <Route path="/board" element={<ProtectedRoute bare><TokenBoardPage /></ProtectedRoute>} />
             <Route path="/queue" element={<ProtectedRoute><QueuePage /></ProtectedRoute>} />
             <Route path="/patients" element={<ProtectedRoute><PatientsPage /></ProtectedRoute>} />
             <Route path="/doctor" element={<ProtectedRoute><DoctorPage /></ProtectedRoute>} />

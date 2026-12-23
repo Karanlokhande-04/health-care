@@ -1,18 +1,32 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --color-clinical-teal: #0f766e;
-  --color-clinical-teal-hover: #115e59;
-  --color-clinical-teal-subtle: #f0fdfa;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* VitalCare Signature Palette — Warm Ivory Paper + Deep Pine + Signal Vermilion */
+  --color-paper: #f5f2ec;
+  --color-paper-line: #ded9ce;
+  --color-ink: #17201e;
+  --color-ink-muted: #58635f;
+  --color-pine: #0f5c52;
+  --color-pine-hover: #0a463e;
+  --color-pine-rail: #0f2a26;
+  --color-pine-rail-line: #1f443e;
+  --color-pine-subtle: #eaf3f0;
+  --color-vermilion: #b42318;
+  --color-ochre: #b45309;
+  --color-clinical-teal: #0f5c52;
+  --color-clinical-teal-hover: #0a463e;
+  --color-clinical-teal-subtle: #eaf3f0;
 }
 
 @layer base {
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
   }
 
   button,
@@ -24,15 +38,20 @@
   [role="button"][aria-disabled="true"] {
     cursor: not-allowed;
   }
+
+  ::selection {
+    background-color: #c8e1da;
+    color: #0f2a26;
+  }
 }
 
 @layer components {
   .op-card {
-    @apply rounded-md border border-slate-200 bg-white;
+    @apply rounded-lg border border-[#ded9ce] bg-white;
   }
 
   .op-card-header {
-    @apply flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-2.5;
+    @apply flex items-center justify-between gap-3 border-b border-[#e8e3d9] px-4 py-2.5;
   }
 
   .op-card-body {
@@ -40,51 +59,56 @@
   }
 
   .op-btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-[#0f766e] bg-[#0f766e] px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-[#115e59] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f766e] disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-[#0f5c52] bg-[#0f5c52] px-3 py-1.5 text-sm font-semibold text-[#fdfcf9] transition-colors hover:bg-[#0a463e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f5c52] disabled:opacity-50;
   }
 
   .op-btn-secondary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500 disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-[#cfc9bc] bg-[#fdfcf9] px-3 py-1.5 text-sm font-medium text-[#24302c] transition-colors hover:bg-[#f0ece3] hover:border-[#b7b0a1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f5c52] disabled:opacity-50;
   }
 
   .op-btn-danger {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-rose-700 bg-rose-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-rose-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-700 disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-[#b42318] bg-[#b42318] px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-[#912018] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b42318] disabled:opacity-50;
   }
 
   .op-input {
-    @apply w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0f766e] focus:outline-none focus:ring-2 focus:ring-[#0f766e]/20 disabled:bg-slate-100 disabled:text-slate-500;
+    @apply w-full rounded-md border border-[#cfc9bc] bg-white px-3 py-1.5 text-sm text-[#17201e] placeholder:text-[#868f8b] focus:border-[#0f5c52] focus:outline-none focus:ring-2 focus:ring-[#0f5c52]/20 disabled:bg-[#f0ece3] disabled:text-[#58635f];
   }
 
   .op-label {
-    @apply block text-xs font-medium uppercase tracking-wide text-slate-600;
+    @apply block text-[11px] font-semibold uppercase tracking-wider text-[#58635f];
   }
 
   .op-badge {
-    @apply inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-semibold whitespace-nowrap;
   }
 
   .op-badge-emerald {
-    @apply inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800 whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded border border-[#a9d5c4] bg-[#eaf6f0] px-2 py-0.5 text-xs font-semibold text-[#0d5440] whitespace-nowrap;
   }
 
   .op-badge-amber {
-    @apply inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded border border-[#ecc88e] bg-[#fdf4e3] px-2 py-0.5 text-xs font-semibold text-[#92400e] whitespace-nowrap;
   }
 
   .op-badge-rose {
-    @apply inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-800 whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded border border-[#f2b8b5] bg-[#fef0ee] px-2 py-0.5 text-xs font-semibold text-[#912018] whitespace-nowrap;
   }
 
   .op-badge-slate {
-    @apply inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded border border-[#d6d0c4] bg-[#f3efe7] px-2 py-0.5 text-xs font-semibold text-[#3f4a46] whitespace-nowrap;
   }
 
   .op-badge-teal {
-    @apply inline-flex items-center gap-1 rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800 whitespace-nowrap;
+    @apply inline-flex items-center gap-1 rounded border border-[#9cc7bd] bg-[#eaf3f0] px-2 py-0.5 text-xs font-semibold text-[#0f5c52] whitespace-nowrap;
+  }
+
+  .op-kbd {
+    @apply inline-flex items-center rounded border border-[#d6d0c4] bg-[#f5f2ec] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#4a5551];
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+    font-family: var(--font-mono);
   }
 }
 
@@ -96,7 +120,7 @@
 
 @media print {
   @page {
-    margin: 12mm;
+    margin: 0;
   }
 
   html,
@@ -114,13 +138,27 @@
   }
 
   main {
+    padding: 8mm !important;
+  }
+
+  main:has(.print-a4),
+  main:has(.print-a5),
+  main:has(.print-80mm) {
     padding: 0 !important;
   }
 
-  .op-card {
-    border-color: #94a3b8 !important;
-    box-shadow: none !important;
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
     break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .op-card {
+    border-color: #334155 !important;
+    box-shadow: none !important;
   }
 
   .print-a4,
@@ -128,43 +166,43 @@
   .print-80mm {
     border: none !important;
     box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
   }
 
   /* A4 Prescription (210mm x 297mm) */
   .print-a4 {
-    width: 210mm;
-    min-height: 297mm;
+    width: 100%;
+    max-width: 210mm;
+    height: auto;
+    min-height: 0;
     margin: 0 auto;
-    padding: 12mm 14mm;
-    font-size: 10.5pt;
+    padding: 10mm 12mm;
+    font-size: 10pt;
     line-height: 1.4;
-    background: #ffffff !important;
-    color: #000000 !important;
   }
 
   /* A5 Prescription (148mm x 210mm) */
   .print-a5 {
-    width: 148mm;
-    min-height: 210mm;
+    width: 100%;
+    max-width: 148mm;
+    height: auto;
+    min-height: 0;
     margin: 0 auto;
-    padding: 8mm 10mm;
-    font-size: 9pt;
-    line-height: 1.35;
-    background: #ffffff !important;
-    color: #000000 !important;
+    padding: 6mm 7mm;
+    font-size: 8.2pt;
+    line-height: 1.3;
   }
 
-  /* 80mm Thermal Receipt */
+  /* 80mm Thermal Receipt (responsive for 58mm / 76mm / 80mm rolls) */
   .print-80mm {
-    width: 72mm;
-    max-width: 80mm;
-    margin: 0;
-    padding: 2mm 3mm;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    width: 100%;
+    max-width: 72mm;
+    margin: 0 auto;
+    padding: 3mm;
+    font-family: var(--font-mono);
     font-size: 8.5pt;
     line-height: 1.3;
-    background: #ffffff !important;
-    color: #000000 !important;
   }
 
   .print-80mm table {
@@ -184,6 +222,7 @@
 
   .print-avoid-break {
     break-inside: avoid;
+    page-break-inside: avoid;
   }
 }
 

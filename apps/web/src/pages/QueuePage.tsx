@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowUpCircle,
+  BellRing,
   MessageSquare,
+  Monitor,
   Plus,
   Printer,
   RefreshCw,
@@ -16,6 +18,7 @@ import {
   formatIstDateTime,
   PRIORITY_REASONS,
   type AppointmentDto,
+  type HospitalSettingsDto,
   type PatientDto,
   type PriorityReason,
   type QueueStatus,
@@ -30,23 +33,26 @@ function todayIstIso(): string {
 }
 
 const STATUS_BADGE: Record<QueueStatus, string> = {
-  WAITING: 'bg-slate-100 text-slate-700 border-slate-300',
-  CALLED: 'bg-amber-50 text-amber-800 border-amber-300',
-  IN_CONSULT: 'bg-teal-50 text-teal-800 border-teal-300',
-  HOLD: 'bg-amber-100 text-amber-900 border-amber-400',
-  DONE: 'bg-emerald-50 text-emerald-800 border-emerald-300',
-  NO_SHOW: 'bg-rose-50 text-rose-700 border-rose-200',
-  CANCELLED: 'bg-slate-100 text-slate-400 border-slate-200',
+  WAITING: 'op-badge-slate',
+  CALLED: 'op-badge-amber',
+  IN_CONSULT: 'op-badge-teal',
+  HOLD: 'bg-[#fdf4e3] text-[#92400e] border-[#d97706]',
+  DONE: 'op-badge-emerald',
+  NO_SHOW: 'op-badge-rose',
+  CANCELLED: 'bg-[#f5f2ec] text-[#868f8b] border-[#ded9ce]',
 };
 
 export function QueuePage() {
   const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
   const [date, setDate] = useState(todayIstIso);
   const [doctorFilter, setDoctorFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [doctors, setDoctors] = useState<StaffDto[]>([]);
+  const [settings, setSettings] = useState<HospitalSettingsDto | null>(null);
   const [rows, setRows] = useState<AppointmentDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Fast Walk-In Modal
@@ -57,6 +63,7 @@ export function QueuePage() {
   const [quickName, setQuickName] = useState('');
   const [quickAge, setQuickAge] = useState('');
   const [quickSex, setQuickSex] = useState<'MALE' | 'FEMALE' | 'OTHER' | 'UNKNOWN'>('MALE');
+  const [quickConsent, setQuickConsent] = useState(false);
   const [walkInDoctorId, setWalkInDoctorId] = useState('');
   const [visitSource, setVisitSource] = useState<VisitSource>('WALK_IN');
   const [scheduledTime, setScheduledTime] = useState(() => {
@@ -81,16 +88,18 @@ export function QueuePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [docs, apts] = await Promise.all([
+      const [docs, apts, hosp] = await Promise.all([
         opdApi.staff.doctors(),
         opdApi.appointments.list({
           date,
           ...(doctorFilter ? { doctorId: doctorFilter } : {}),
           ...(statusFilter ? { status: statusFilter as QueueStatus } : {}),
         }),
+        opdApi.settings.get().catch(() => null),
       ]);
       setDoctors(docs);
       setRows(apts);
+      if (hosp) setSettings(hosp);
       setWalkInDoctorId((cur) => cur || docs[0]?.id || '');
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Failed to load queue' });
@@ -102,6 +111,43 @@ export function QueuePage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Subtle 30s live sync for shared reception desk
+  useEffect(() => {
+    if (!autoRefresh || date !== todayIstIso()) return;
+    const id = setInterval(() => void loadData(), 30_000);
+    return () => clearInterval(id);
+  }, [autoRefresh, date, loadData]);
+
+  // Handle deep-link from Command Palette or Patient Chart
+  useEffect(() => {
+    if (params.get('new') !== '1') return;
+    setIdemKey(createIdempotencyKey('apt'));
+    setShowWalkIn(true);
+    const pid = params.get('patientId');
+    if (pid) {
+      void opdApi.patients
+        .detail(pid)
+        .then((d) => setSelectedPatient(d.patient))
+        .catch(() => {});
+    }
+    const next = new URLSearchParams(params);
+    next.delete('new');
+    next.delete('patientId');
+    setParams(next, { replace: true });
+  }, [params, setParams]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWalkIn(false);
+        setPriorityTarget(null);
+        setShowDelay(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Fast phone lookup for family grouping
   useEffect(() => {
@@ -116,21 +162,22 @@ export function QueuePage() {
     return () => clearTimeout(timer);
   }, [phoneQuery, showWalkIn]);
 
-  const counts = useMemo(() => {
-    const c = { total: rows.length, waiting: 0, inConsult: 0, done: 0, critical: 0 };
-    for (const r of rows) {
-      if (r.queueStatus === 'WAITING' || r.queueStatus === 'CALLED') c.waiting += 1;
-      if (r.queueStatus === 'IN_CONSULT') c.inConsult += 1;
-      if (r.queueStatus === 'DONE') c.done += 1;
-      if (r.hasCriticalVitals) c.critical += 1;
-    }
-    return c;
-  }, [rows]);
+  const counts = useMemo(
+    () => ({
+      total: rows.length,
+      waiting: rows.filter((r) => r.queueStatus === 'WAITING' || r.queueStatus === 'CALLED').length,
+      inConsult: rows.filter((r) => r.queueStatus === 'IN_CONSULT').length,
+      done: rows.filter((r) => r.queueStatus === 'DONE').length,
+      critical: rows.filter((r) => r.hasCriticalVitals).length,
+    }),
+    [rows],
+  );
 
-  const handleStatusChange = async (id: string, next: QueueStatus) => {
+  const nextWaiting = useMemo(() => rows.find((r) => r.queueStatus === 'WAITING') ?? null, [rows]);
+
+  const handleStatusChange = async (id: string, status: QueueStatus) => {
     try {
-      await opdApi.appointments.updateStatus(id, next);
-      setFeedback({ type: 'ok', text: `Queue status updated to ${next.replace('_', ' ')}.` });
+      await opdApi.appointments.updateStatus(id, status);
       await loadData();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Failed to update status' });
@@ -146,6 +193,11 @@ export function QueuePage() {
       if (!patient) {
         if (!quickName.trim() || !phoneQuery.trim() || !quickAge.trim()) {
           setFeedback({ type: 'err', text: 'Select an existing patient OR enter phone, name, and approx age.' });
+          setSaving(false);
+          return;
+        }
+        if (!quickConsent) {
+          setFeedback({ type: 'err', text: 'Confirm DPDP Act 2023 patient consent before registering a new walk-in.' });
           setSaving(false);
           return;
         }
@@ -174,13 +226,14 @@ export function QueuePage() {
           visitSource,
           notes: walkInNotes.trim() || undefined,
         },
-        idemKey
+        idemKey,
       );
       setShowWalkIn(false);
       setSelectedPatient(null);
       setPhoneQuery('');
       setQuickName('');
       setQuickAge('');
+      setQuickConsent(false);
       setWalkInNotes('');
       setIdemKey(createIdempotencyKey('apt'));
       setFeedback({
@@ -221,10 +274,26 @@ export function QueuePage() {
     <div className="space-y-4">
       <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">OPD Token Queue</h1>
-          <p className="text-xs text-slate-500">Live daily queue • Double-booking locked at DB level • {user?.role} view</p>
+          <h1 className="text-lg font-extrabold tracking-tight text-[#17201e]">OPD Token Queue</h1>
+          <p className="text-xs text-[#58635f]">
+            Live daily queue • Double-booking locked at DB level • {user?.role} view • Auto-refresh {autoRefresh ? '30s' : 'paused'}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {nextWaiting && (
+            <button
+              type="button"
+              onClick={() => void handleStatusChange(nextWaiting.id, 'CALLED')}
+              className="op-btn-secondary !border-[#d97706] !bg-[#fdf4e3] !text-[#92400e] hover:!bg-[#fae6c2]"
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              Call Next (#{nextWaiting.tokenNumber})
+            </button>
+          )}
+          <Link to="/board" className="op-btn-secondary">
+            <Monitor className="h-3.5 w-3.5" />
+            TV Board
+          </Link>
           <button type="button" onClick={() => setShowDelay(true)} className="op-btn-secondary">
             Delay Notify ({pendingForDelay.length})
           </button>
@@ -232,8 +301,13 @@ export function QueuePage() {
             <Printer className="h-3.5 w-3.5" />
             Print Manifest
           </button>
-          <button type="button" onClick={() => void loadData()} className="op-btn-secondary" aria-label="Refresh">
-            <RefreshCw className="h-3.5 w-3.5" />
+          <button
+            type="button"
+            onClick={() => setAutoRefresh((v) => !v)}
+            className="op-btn-secondary !px-2.5"
+            title={autoRefresh ? 'Pause 30s auto-refresh' : 'Resume 30s auto-refresh'}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
           <button
             type="button"
@@ -251,10 +325,10 @@ export function QueuePage() {
 
       {feedback && (
         <div
-          className={`no-print flex items-center justify-between rounded border px-3 py-2 text-xs font-medium ${
+          className={`no-print flex items-center justify-between rounded-md border px-3 py-2 text-xs font-medium ${
             feedback.type === 'ok'
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-              : 'border-rose-300 bg-rose-50 text-rose-900'
+              ? 'border-[#a9d5c4] bg-[#eaf6f0] text-[#0d5440]'
+              : 'border-[#f2b8b5] bg-[#fef0ee] text-[#912018]'
           }`}
         >
           <span>{feedback.text}</span>
@@ -267,22 +341,22 @@ export function QueuePage() {
       {/* KPI Strip */}
       <div className="no-print grid grid-cols-2 gap-2.5 sm:grid-cols-5">
         {[
-          { label: 'Total Tokens', value: counts.total, cls: 'text-slate-900' },
-          { label: 'Waiting / Called', value: counts.waiting, cls: 'text-amber-700' },
-          { label: 'In Consult', value: counts.inConsult, cls: 'text-teal-700' },
-          { label: 'Completed', value: counts.done, cls: 'text-emerald-700' },
-          { label: 'Critical Vitals', value: counts.critical, cls: 'text-rose-700' },
+          { label: 'Total Tokens', value: counts.total, cls: 'text-[#17201e]' },
+          { label: 'Waiting / Called', value: counts.waiting, cls: 'text-[#b45309]' },
+          { label: 'In Consult', value: counts.inConsult, cls: 'text-[#0f5c52]' },
+          { label: 'Completed', value: counts.done, cls: 'text-[#0d5440]' },
+          { label: 'Critical Vitals', value: counts.critical, cls: 'text-[#b42318]' },
         ].map((k) => (
-          <div key={k.label} className="op-card px-3 py-2">
-            <p className="text-[10px] font-medium uppercase tracking-wider text-slate-500">{k.label}</p>
-            <p className={`mt-0.5 text-xl font-bold tabular-nums ${k.cls}`}>{k.value}</p>
+          <div key={k.label} className="op-card px-3.5 py-2.5">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#58635f]">{k.label}</p>
+            <p className={`mt-0.5 text-2xl font-bold tabular-nums ${k.cls}`}>{k.value}</p>
           </div>
         ))}
       </div>
 
       {/* Filters */}
       <div className="no-print op-card flex flex-wrap items-center gap-2.5 p-3">
-        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="op-input !w-auto" />
+        <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="op-input !w-auto font-mono" />
         <select value={doctorFilter} onChange={(e) => setDoctorFilter(e.target.value)} className="op-input !w-auto">
           <option value="">All Doctors</option>
           {doctors.map((d) => (
@@ -298,72 +372,85 @@ export function QueuePage() {
       </div>
 
       {/* Printable Header (visible only when printing) */}
-      <div className="hidden print:block mb-4 border-b border-slate-400 pb-2">
-        <h2 className="text-base font-bold">VitalCare Hospital — Daily OPD Manifest ({date})</h2>
-        <p className="text-xs">Backup sheet for offline/broadband drop continuity • Total Tokens: {rows.length}</p>
+      <div className="hidden print:block mb-4 border-b-2 border-slate-900 pb-2">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold">{settings?.name ?? 'VitalCare Hospital'} — Daily OPD Manifest ({date})</h2>
+            <p className="text-[11px]">{settings?.address ?? ''}</p>
+            <p className="text-[11px]">Phone: {settings?.phone ?? '—'} • ER: {settings?.erHotline ?? '108'}</p>
+          </div>
+          <div className="text-right text-[10px] tabular-nums">
+            <p className="font-semibold">Total Tokens: {rows.length}</p>
+            {doctorFilter && (
+              <p>Doctor: {doctors.find((d) => d.id === doctorFilter)?.fullName ?? 'Filtered'}</p>
+            )}
+            <p>Printed: {formatIstDateTime(new Date().toISOString())}</p>
+          </div>
+        </div>
+        <p className="mt-1 text-[10px]">Offline / broadband-drop continuity sheet — shred after end-of-day reconciliation.</p>
       </div>
 
       {/* Queue Table */}
-      <div className="op-card overflow-x-auto">
+      <div className="op-card overflow-x-auto print:overflow-visible">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+          <thead className="border-b border-[#e5dfd3] bg-[#faf8f4] text-[10px] font-bold uppercase tracking-wider text-[#58635f]">
             <tr>
-              <th className="px-3 py-2">Token</th>
-              <th className="px-3 py-2">Patient (3-ID)</th>
-              <th className="px-3 py-2">Allergy</th>
-              <th className="px-3 py-2">Doctor</th>
-              <th className="px-3 py-2">Slot (IST)</th>
-              <th className="px-3 py-2">Source</th>
-              <th className="px-3 py-2">Status</th>
-              <th className="no-print px-3 py-2 text-right">Actions</th>
+              <th className="px-3 py-2.5">Token</th>
+              <th className="px-3 py-2.5">Patient (3-ID)</th>
+              <th className="px-3 py-2.5">Allergy</th>
+              <th className="px-3 py-2.5">Doctor</th>
+              <th className="px-3 py-2.5">Slot (IST)</th>
+              <th className="px-3 py-2.5">Source</th>
+              <th className="px-3 py-2.5">Status</th>
+              <th className="no-print px-3 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-[#eee9de]">
             {loading ? (
-              <tr><td colSpan={8} className="px-3 py-8 text-center text-slate-500">Loading queue…</td></tr>
+              <tr><td colSpan={8} className="px-3 py-8 text-center text-[#58635f]">Loading queue…</td></tr>
             ) : rows.length === 0 ? (
-              <tr><td colSpan={8} className="px-3 py-8 text-center text-slate-500">No tokens queued for {date}.</td></tr>
+              <tr><td colSpan={8} className="px-3 py-8 text-center text-[#58635f]">No tokens queued for {date}.</td></tr>
             ) : (
               rows.map((r) => {
                 const waUrl = r.patientPhone
                   ? buildWhatsAppLink(
                       r.patientPhone,
-                      `Token #${r.tokenNumber} confirmed with ${r.doctorName} on ${r.queueDate} (${formatIstDateTime(r.scheduledAt)}). UHID: ${r.patientUhid}.`
+                      `Token #${r.tokenNumber} confirmed with ${r.doctorName} on ${r.queueDate} (${formatIstDateTime(r.scheduledAt)}). UHID: ${r.patientUhid}.`,
                     )
                   : null;
                 return (
-                  <tr key={r.id} className={r.hasCriticalVitals ? 'bg-rose-50/70' : 'hover:bg-slate-50'}>
-                    <td className="px-3 py-2.5 font-bold tabular-nums text-slate-900">
+                  <tr key={r.id} className={r.hasCriticalVitals ? 'bg-[#fef0ee]' : 'hover:bg-[#faf8f4]'}>
+                    <td className="px-3 py-2.5 font-bold tabular-nums text-[#17201e]">
                       #{r.tokenNumber ?? '—'}
                       {r.hasCriticalVitals && (
-                        <span title={r.criticalFlags.join(', ')} className="ml-1 inline-flex items-center text-rose-700">
+                        <span title={r.criticalFlags.join(', ')} className="ml-1 inline-flex items-center text-[#b42318]">
                           <AlertTriangle className="h-3.5 w-3.5" />
                         </span>
                       )}
                     </td>
                     <td className="px-3 py-2.5">
-                      <Link to={`/patients?id=${r.patientId}`} className="font-semibold text-teal-800 hover:underline">
+                      <Link to={`/patients?id=${r.patientId}`} className="font-semibold text-[#0f5c52] hover:underline">
                         {r.patientName}
                       </Link>
-                      <div className="text-[11px] tabular-nums text-slate-500">
+                      <div className="text-[11px] tabular-nums text-[#58635f]">
                         {r.patientUhid} • {r.patientAgeLabel}/{r.patientSex[0]} • {r.patientPhone ?? 'No phone'}
                       </div>
                     </td>
                     <td className="px-3 py-2.5">
                       {r.patientAllergyState === 'ALLERGIC' ? (
-                        <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                        <span className="op-badge-rose !py-0 !px-1.5 !text-[10px]">
                           {r.patientAllergies.join(', ')}
                         </span>
                       ) : r.patientAllergyState === 'NKDA' ? (
-                        <span className="text-[11px] text-emerald-700 font-medium">NKDA</span>
+                        <span className="text-[11px] text-[#0d5440] font-semibold">NKDA</span>
                       ) : (
-                        <span className="text-[11px] text-amber-700 font-medium">Unverified</span>
+                        <span className="text-[11px] text-[#92400e] font-semibold">Unverified</span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 text-slate-700">{r.doctorName}</td>
-                    <td className="px-3 py-2.5 tabular-nums text-slate-700">{formatIstDateTime(r.scheduledAt)}</td>
+                    <td className="px-3 py-2.5 text-[#24302c]">{r.doctorName}</td>
+                    <td className="px-3 py-2.5 tabular-nums text-[#24302c]">{formatIstDateTime(r.scheduledAt)}</td>
                     <td className="px-3 py-2.5">
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                      <span className="op-badge-slate !text-[10px]">
                         {r.priorityReason ? `PRIORITY: ${r.priorityReason}` : r.visitSource}
                       </span>
                     </td>
@@ -396,7 +483,7 @@ export function QueuePage() {
                             className="op-btn-secondary !px-1.5 !py-1"
                             title="Bump priority"
                           >
-                            <ArrowUpCircle className="h-3.5 w-3.5 text-amber-700" />
+                            <ArrowUpCircle className="h-3.5 w-3.5 text-[#b45309]" />
                           </button>
                         )}
                         {(user?.role === 'DOCTOR' || user?.role === 'ADMIN') && (
@@ -407,7 +494,7 @@ export function QueuePage() {
                         )}
                         {waUrl && (
                           <a href={waUrl} target="_blank" rel="noreferrer" className="op-btn-secondary !px-1.5 !py-1" title="Send WhatsApp token link">
-                            <MessageSquare className="h-3.5 w-3.5 text-emerald-700" />
+                            <MessageSquare className="h-3.5 w-3.5 text-[#0d5440]" />
                           </a>
                         )}
                       </div>
@@ -422,21 +509,24 @@ export function QueuePage() {
 
       {/* Walk-In / Booking Modal */}
       {showWalkIn && (
-        <div className="no-print fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="op-card w-full max-w-lg p-5 shadow-lg">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <UserPlus className="h-4 w-4 text-teal-700" />
+        <div
+          className="no-print fixed inset-0 z-40 flex items-center justify-center bg-[#0a1a18]/50 p-4"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setShowWalkIn(false); }}
+        >
+          <div className="op-card w-full max-w-lg p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#e5dfd3] pb-3">
+              <h2 className="flex items-center gap-2 text-sm font-bold text-[#17201e]">
+                <UserPlus className="h-4 w-4 text-[#0f5c52]" />
                 Fast Walk-In / Appointment (≤ 15s)
               </h2>
-              <button type="button" onClick={() => setShowWalkIn(false)} className="cursor-pointer text-slate-500">
+              <button type="button" onClick={() => setShowWalkIn(false)} className="cursor-pointer text-[#58635f]">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             <form onSubmit={handleWalkInSubmit} className="mt-4 space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">1. Lookup Phone / Name / UHID</label>
+                <label className="mb-1 block text-xs font-medium text-[#24302c]">1. Lookup Phone / Name / UHID</label>
                 <input
                   type="text"
                   autoFocus
@@ -449,16 +539,16 @@ export function QueuePage() {
                   className="op-input"
                 />
                 {matches.length > 0 && !selectedPatient && (
-                  <div className="mt-1.5 max-h-32 overflow-y-auto rounded border border-slate-200 divide-y divide-slate-100">
+                  <div className="mt-1.5 max-h-32 overflow-y-auto rounded-md border border-[#ded9ce] divide-y divide-[#eee9de]">
                     {matches.map((m) => (
                       <button
                         key={m.id}
                         type="button"
                         onClick={() => setSelectedPatient(m)}
-                        className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs hover:bg-teal-50 cursor-pointer"
+                        className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs hover:bg-[#eaf3f0] cursor-pointer"
                       >
-                        <span className="font-semibold text-slate-900">{m.fullName}</span>
-                        <span className="tabular-nums text-slate-500">{m.uhid} • {m.phone}</span>
+                        <span className="font-semibold text-[#17201e]">{m.fullName}</span>
+                        <span className="tabular-nums text-[#58635f]">{m.uhid} • {m.phone}</span>
                       </button>
                     ))}
                   </div>
@@ -466,33 +556,44 @@ export function QueuePage() {
               </div>
 
               {selectedPatient ? (
-                <div className="flex items-center justify-between rounded border border-teal-300 bg-teal-50 px-3 py-2 text-xs">
+                <div className="flex items-center justify-between rounded-md border border-[#9cc7bd] bg-[#eaf3f0] px-3 py-2 text-xs">
                   <div>
-                    <p className="font-bold text-teal-900">{selectedPatient.fullName}</p>
-                    <p className="text-teal-700 tabular-nums">{selectedPatient.uhid} • {selectedPatient.phone ?? 'No phone'}</p>
+                    <p className="font-bold text-[#0f2a26]">{selectedPatient.fullName}</p>
+                    <p className="text-[#0f5c52] tabular-nums">{selectedPatient.uhid} • {selectedPatient.phone ?? 'No phone'}</p>
                   </div>
                   <button type="button" onClick={() => setSelectedPatient(null)} className="text-xs font-semibold underline cursor-pointer">
                     Change
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-2 rounded border border-slate-200 bg-slate-50 p-2.5">
-                  <div className="col-span-3 text-[10px] font-bold uppercase text-slate-500">
+                <div className="grid grid-cols-3 gap-2 rounded-md border border-[#ded9ce] bg-[#faf8f4] p-2.5">
+                  <div className="col-span-3 text-[10px] font-bold uppercase text-[#58635f]">
                     Or New Family Member / Walk-In
                   </div>
                   <input type="text" placeholder="Full Name" value={quickName} onChange={(e) => setQuickName(e.target.value)} className="op-input col-span-3 sm:col-span-1" />
-                  <input type="number" min={0} max={130} placeholder="Age (yrs)" value={quickAge} onChange={(e) => setQuickAge(e.target.value)} className="op-input" />
+                  <input type="number" min={0} max={130} placeholder="Age (yrs)" value={quickAge} onChange={(e) => setQuickAge(e.target.value)} className="op-input tabular-nums" />
                   <select value={quickSex} onChange={(e) => setQuickSex(e.target.value as typeof quickSex)} className="op-input">
                     <option value="MALE">Male</option>
                     <option value="FEMALE">Female</option>
                     <option value="OTHER">Other</option>
                   </select>
+                  <label className="col-span-3 flex items-start gap-2 text-[11px] leading-snug text-[#24302c] cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={quickConsent}
+                      onChange={(e) => setQuickConsent(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 accent-[#0f5c52]"
+                    />
+                    <span>
+                      <strong>DPDP Act 2023 Consent:</strong> Patient/guardian informed for OPD care &amp; billing records.
+                    </span>
+                  </label>
                 </div>
               )}
 
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Doctor</label>
+                  <label className="mb-1 block text-xs font-medium text-[#24302c]">Doctor</label>
                   <select required value={walkInDoctorId} onChange={(e) => setWalkInDoctorId(e.target.value)} className="op-input">
                     {doctors.map((d) => (
                       <option key={d.id} value={d.id}>{d.fullName}</option>
@@ -500,14 +601,14 @@ export function QueuePage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Time (IST)</label>
+                  <label className="mb-1 block text-xs font-medium text-[#24302c]">Time (IST)</label>
                   <input type="time" required value={scheduledTime} onChange={(e) => setScheduledTime(e.target.value)} className="op-input tabular-nums" />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Visit Type</label>
+                  <label className="mb-1 block text-xs font-medium text-[#24302c]">Visit Type</label>
                   <select value={visitSource} onChange={(e) => setVisitSource(e.target.value as VisitSource)} className="op-input">
                     <option value="WALK_IN">Walk-In</option>
                     <option value="BOOKED">Booked</option>
@@ -516,12 +617,12 @@ export function QueuePage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Notes</label>
+                  <label className="mb-1 block text-xs font-medium text-[#24302c]">Notes</label>
                   <input type="text" value={walkInNotes} onChange={(e) => setWalkInNotes(e.target.value)} placeholder="Optional" className="op-input" />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <div className="flex justify-end gap-2 border-t border-[#e5dfd3] pt-3">
                 <button type="button" onClick={() => setShowWalkIn(false)} className="op-btn-secondary">Cancel</button>
                 <button type="submit" disabled={saving} className="op-btn-primary">
                   {saving ? 'Issuing Token…' : 'Issue Token'}
@@ -534,10 +635,13 @@ export function QueuePage() {
 
       {/* Priority Bump Modal */}
       {priorityTarget && (
-        <div className="no-print fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4">
-          <form onSubmit={handleBumpPriority} className="op-card w-full max-w-sm space-y-3 p-5 shadow-lg">
-            <h2 className="text-sm font-bold text-slate-900">Bump Priority — Token #{priorityTarget.tokenNumber}</h2>
-            <p className="text-xs text-slate-500">{priorityTarget.patientName} ({priorityTarget.patientUhid})</p>
+        <div
+          className="no-print fixed inset-0 z-40 flex items-center justify-center bg-[#0a1a18]/50 p-4"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setPriorityTarget(null); }}
+        >
+          <form onSubmit={handleBumpPriority} className="op-card w-full max-w-sm space-y-3 p-5 shadow-xl">
+            <h2 className="text-sm font-bold text-[#17201e]">Bump Priority — Token #{priorityTarget.tokenNumber}</h2>
+            <p className="text-xs text-[#58635f]">{priorityTarget.patientName} ({priorityTarget.patientUhid})</p>
             <select value={priorityReason} onChange={(e) => setPriorityReason(e.target.value as PriorityReason)} className="op-input">
               {PRIORITY_REASONS.map((pr) => <option key={pr} value={pr}>{pr}</option>)}
             </select>
@@ -552,28 +656,31 @@ export function QueuePage() {
 
       {/* Delay Broadcast Modal */}
       {showDelay && (
-        <div className="no-print fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="op-card w-full max-w-md space-y-3 p-5 shadow-lg">
+        <div
+          className="no-print fixed inset-0 z-40 flex items-center justify-center bg-[#0a1a18]/50 p-4"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setShowDelay(false); }}
+        >
+          <div className="op-card w-full max-w-md space-y-3 p-5 shadow-xl">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900">Doctor Delay — 1-Click WhatsApp Notify</h2>
+              <h2 className="text-sm font-bold text-[#17201e]">Doctor Delay — 1-Click WhatsApp Notify</h2>
               <button type="button" onClick={() => setShowDelay(false)} className="cursor-pointer"><X className="h-4 w-4" /></button>
             </div>
             <div className="flex items-center gap-2 text-xs">
               <span>Delay minutes:</span>
               <input type="number" min={10} max={240} value={delayMinutes} onChange={(e) => setDelayMinutes(e.target.value)} className="op-input !w-20 tabular-nums" />
             </div>
-            <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 rounded border border-slate-200">
+            <div className="max-h-60 overflow-y-auto divide-y divide-[#eee9de] rounded-md border border-[#ded9ce]">
               {pendingForDelay.length === 0 ? (
-                <p className="p-3 text-xs text-slate-500">No waiting patients with phone numbers.</p>
+                <p className="p-3 text-xs text-[#58635f]">No waiting patients with phone numbers.</p>
               ) : (
                 pendingForDelay.map((r) => {
                   const url = buildWhatsAppLink(
                     r.patientPhone!,
-                    `Update from VitalCare Hospital: ${r.doctorName} is running approx ${delayMinutes} minutes late. Your Token #${r.tokenNumber} remains confirmed.`
+                    `Update from ${settings?.name ?? 'VitalCare Hospital'}: ${r.doctorName} is running approx ${delayMinutes} minutes late. Your Token #${r.tokenNumber} remains confirmed.`,
                   );
                   return (
                     <div key={r.id} className="flex items-center justify-between px-3 py-2 text-xs">
-                      <span>#{r.tokenNumber} {r.patientName}</span>
+                      <span><strong>#{r.tokenNumber}</strong> {r.patientName}</span>
                       {url && (
                         <a href={url} target="_blank" rel="noreferrer" className="op-btn-secondary !px-2 !py-1 !text-[11px]">
                           Send WhatsApp

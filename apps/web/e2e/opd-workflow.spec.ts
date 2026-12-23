@@ -23,7 +23,7 @@ test.describe('OPD v2 Operational Workflow', () => {
     // 1. Login as ADMIN (has access to all desks for single-run demo verification)
     await page.goto('/login');
     await page.getByLabel('Staff Email').fill(ADMIN_EMAIL);
-    await page.getByLabel('Password').fill(ADMIN_PASS);
+    await page.getByLabel('Password', { exact: true }).fill(ADMIN_PASS);
     await page.getByRole('button', { name: /Sign In/i }).click();
     await expect(page).toHaveURL(/\/queue/);
     await expect(page.getByRole('heading', { name: 'OPD Token Queue' })).toBeVisible();
@@ -36,6 +36,7 @@ test.describe('OPD v2 Operational Workflow', () => {
     await page.getByPlaceholder('Full Name').fill(famA);
     await page.getByPlaceholder(/\+91 98765 43210/).fill(uniquePhone);
     await page.getByPlaceholder('Approx Age (yrs)').fill('54');
+    await page.getByLabel(/DPDP Act 2023 Consent/i).check();
     await page.locator('form').getByRole('button', { name: 'Register Patient' }).click();
     await expect(page.getByText(famA).first()).toBeVisible();
 
@@ -44,14 +45,33 @@ test.describe('OPD v2 Operational Workflow', () => {
     await page.getByPlaceholder(/\+91 98765 43210/).fill(uniquePhone);
     await page.getByPlaceholder('Approx Age (yrs)').fill('48');
     await expect(page.getByText(/Possible match \/ shared family phone/i)).toBeVisible();
+    await page.getByLabel(/DPDP Act 2023 Consent/i).check();
     await page.locator('form').getByRole('button', { name: 'Register Patient' }).click();
     await expect(page.getByText(famB).first()).toBeVisible();
 
-    // 3. Issue Walk-In Token from OPD Queue
+    // 3. Issue Walk-In Token from OPD Queue (pick an unoccupied 15-min slot to avoid GiST collision on reruns)
     await page.getByRole('link', { name: 'OPD Queue' }).click();
+    await expect(page.getByRole('heading', { name: 'OPD Token Queue' })).toBeVisible();
+    const existingText = await page.locator('table').innerText().catch(() => '');
+    let chosenSlot = '23:15';
+    for (let h = 8; h <= 22; h++) {
+      let found = false;
+      for (const m of [0, 15, 30, 45]) {
+        const h12 = h % 12 === 0 ? 12 : h % 12;
+        const ampm = h < 12 ? 'am' : 'pm';
+        const label = `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${ampm}`;
+        if (!existingText.toLowerCase().includes(label)) {
+          chosenSlot = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
     await page.getByRole('button', { name: /New Walk-In/i }).click();
     await page.getByPlaceholder('+91 98765 43210').fill(uniquePhone);
     await page.getByRole('button', { name: new RegExp(famA) }).first().click();
+    await page.getByText('Time (IST)').locator('..').locator('input').fill(chosenSlot);
     await page.getByRole('button', { name: 'Issue Token' }).click();
     await expect(page.getByText(new RegExp(`Token #\\d+ issued for ${famA}`))).toBeVisible();
 
@@ -66,9 +86,13 @@ test.describe('OPD v2 Operational Workflow', () => {
     await expect(page.getByText(/CRITICAL VITALS ALERT/i)).toBeVisible();
 
     await page.getByRole('button', { name: /Add Medicine Row/i }).click();
-    await page.locator('input[type="text"]').first().fill('Chest tightness');
+    const rxRow = page.locator('tbody tr').first();
+    await rxRow.locator('input[type="text"]').nth(0).fill('Tab. Paracetamol 500 mg');
+    await rxRow.locator('input[type="text"]').nth(1).fill('500 mg');
+    await page.getByText('Chief Complaint').locator('..').locator('input').fill('Chest tightness');
+    await page.getByText('Diagnosis').locator('..').locator('input').fill('Acute Hypertension');
     await page.getByRole('button', { name: /Sign & Lock Rx/i }).click();
-    await expect(page.getByText('SIGNED & LOCKED')).toBeVisible();
+    await expect(page.getByText('SIGNED & LOCKED', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: /Add Revised Addendum/i }).click();
     await page.getByPlaceholder('Reason for revision').fill('Dose timing clarification');
