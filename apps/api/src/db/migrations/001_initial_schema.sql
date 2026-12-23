@@ -7,8 +7,10 @@
 --   GRANT USAGE ON SCHEMA public TO vitalcare_app;
 --   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vitalcare_app;
 --   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO vitalcare_app;
---   REVOKE UPDATE, DELETE ON audit_logs, invoices, payment_legs FROM vitalcare_app;
+--   REVOKE UPDATE, DELETE ON audit_logs, payment_legs FROM vitalcare_app;
 --   REVOKE UPDATE, DELETE ON encounter_addenda, refunds, receipt_reprints FROM vitalcare_app;
+--   REVOKE UPDATE, DELETE ON invoices FROM vitalcare_app;
+--   GRANT UPDATE (status, void_reason, voided_by, voided_at, updated_at) ON invoices TO vitalcare_app;
 --   REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM vitalcare_app;
 --   ALTER DEFAULT PRIVILEGES IN SCHEMA public
 --     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO vitalcare_app;

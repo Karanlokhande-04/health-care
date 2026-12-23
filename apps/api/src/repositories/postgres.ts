@@ -638,6 +638,17 @@ export class PostgresOpdRepository implements OpdRepository {
            p.sex AS p_sex, p.allergy_state AS p_allergy_state, p.allergies AS p_allergies,
            u.full_name AS d_name, u.nmc_reg_number AS d_nmc,
            e.id AS enc_id, e.status AS enc_status,
+           EXISTS (
+             SELECT 1
+               FROM appointments prev
+               LEFT JOIN doctor_profiles dp ON dp.user_id = a.doctor_id
+              WHERE prev.patient_id = a.patient_id
+                AND prev.doctor_id = a.doctor_id
+                AND prev.id <> a.id
+                AND prev.queue_status = 'DONE'
+                AND prev.scheduled_at <= a.scheduled_at
+                AND prev.scheduled_at >= a.scheduled_at - make_interval(days => COALESCE(dp.follow_up_free_days, 7))
+           ) AS follow_up_eligible,
            COALESCE(v.is_critical, FALSE) AS has_critical_vitals,
            COALESCE(v.critical_flags, '{}'::text[]) AS critical_flags
       FROM appointments a
@@ -679,7 +690,7 @@ export class PostgresOpdRepository implements OpdRepository {
       tokenNumber: r.token_number === null ? null : Number(r.token_number),
       queueStatus: r.queue_status as QueueStatus,
       notes: r.notes ? String(r.notes) : null,
-      followUpEligible: false,
+      followUpEligible: Boolean(r.follow_up_eligible),
       hasCriticalVitals: Boolean(r.has_critical_vitals),
       criticalFlags: Array.isArray(r.critical_flags) ? (r.critical_flags as string[]) : [],
       encounterStatus: (r.enc_status as AppointmentDto['encounterStatus']) ?? null,
@@ -852,6 +863,28 @@ export class PostgresOpdRepository implements OpdRepository {
     return apt;
   }
 
+  private mapVitals(r: Record<string, unknown>): VitalsDto {
+    const optNum = (v: unknown): number | undefined =>
+      v === null || v === undefined ? undefined : Number(v);
+    return {
+      id: String(r.id),
+      appointmentId: String(r.appointment_id),
+      patientId: String(r.patient_id),
+      systolic: optNum(r.systolic),
+      diastolic: optNum(r.diastolic),
+      pulse: optNum(r.pulse),
+      spo2: optNum(r.spo2),
+      tempF: optNum(r.temp_f),
+      weightKg: optNum(r.weight_kg),
+      heightCm: optNum(r.height_cm),
+      respiratoryRate: optNum(r.respiratory_rate),
+      isCritical: Boolean(r.is_critical),
+      criticalFlags: Array.isArray(r.critical_flags) ? (r.critical_flags as string[]) : [],
+      recordedByName: r.recorded_by_name ? String(r.recorded_by_name) : null,
+      recordedAt: toIso(r.recorded_at),
+    };
+  }
+
   async listVitalsByPatient(patientId: string): Promise<VitalsDto[]> {
     const res = await this.pool.query(
       `SELECT v.*, u.full_name AS recorded_by_name
@@ -859,23 +892,7 @@ export class PostgresOpdRepository implements OpdRepository {
         WHERE v.patient_id = $1 ORDER BY v.recorded_at DESC`,
       [patientId]
     );
-    return res.rows.map((r) => ({
-      id: String(r.id),
-      appointmentId: String(r.appointment_id),
-      patientId: String(r.patient_id),
-      systolic: r.systolic === null ? undefined : Number(r.systolic),
-      diastolic: r.diastolic === null ? null : Number(r.diastolic) || undefined,
-      pulse: r.pulse === null ? undefined : Number(r.pulse),
-      spo2: r.spo2 === null ? undefined : Number(r.spo2),
-      tempF: r.temp_f === null ? undefined : Number(r.temp_f),
-      weightKg: r.weight_kg === null ? undefined : Number(r.weight_kg),
-      heightCm: r.height_cm === null ? undefined : Number(r.height_cm),
-      respiratoryRate: r.respiratory_rate === null ? undefined : Number(r.respiratory_rate),
-      isCritical: Boolean(r.is_critical),
-      criticalFlags: Array.isArray(r.critical_flags) ? (r.critical_flags as string[]) : [],
-      recordedByName: r.recorded_by_name ? String(r.recorded_by_name) : null,
-      recordedAt: toIso(r.recorded_at),
-    })) as VitalsDto[];
+    return res.rows.map((r) => this.mapVitals(r));
   }
 
   async listVitalsByAppointment(appointmentId: string): Promise<VitalsDto[]> {
@@ -885,23 +902,7 @@ export class PostgresOpdRepository implements OpdRepository {
         WHERE v.appointment_id = $1 ORDER BY v.recorded_at DESC`,
       [appointmentId]
     );
-    return res.rows.map((r) => ({
-      id: String(r.id),
-      appointmentId: String(r.appointment_id),
-      patientId: String(r.patient_id),
-      systolic: r.systolic === null ? undefined : Number(r.systolic),
-      diastolic: r.diastolic === null ? undefined : Number(r.diastolic),
-      pulse: r.pulse === null ? undefined : Number(r.pulse),
-      spo2: r.spo2 === null ? undefined : Number(r.spo2),
-      tempF: r.temp_f === null ? undefined : Number(r.temp_f),
-      weightKg: r.weight_kg === null ? undefined : Number(r.weight_kg),
-      heightCm: r.height_cm === null ? undefined : Number(r.height_cm),
-      respiratoryRate: r.respiratory_rate === null ? undefined : Number(r.respiratory_rate),
-      isCritical: Boolean(r.is_critical),
-      criticalFlags: Array.isArray(r.critical_flags) ? (r.critical_flags as string[]) : [],
-      recordedByName: r.recorded_by_name ? String(r.recorded_by_name) : null,
-      recordedAt: toIso(r.recorded_at),
-    }));
+    return res.rows.map((r) => this.mapVitals(r));
   }
 
   async recordVitals(input: RecordVitals, actor: AuditEntryInput): Promise<VitalsDto> {
@@ -1269,7 +1270,10 @@ export class PostgresOpdRepository implements OpdRepository {
       LEFT JOIN users u ON u.id = i.created_by
   `;
 
-  async listInvoices(filter: { patientId?: string; date?: string; status?: string }): Promise<InvoiceDto[]> {
+  async listInvoices(
+    filter: { patientId?: string; date?: string; status?: string },
+    limit: number | null = 200
+  ): Promise<InvoiceDto[]> {
     const conds: string[] = [];
     const params: unknown[] = [];
     if (filter.patientId) {
@@ -1285,7 +1289,9 @@ export class PostgresOpdRepository implements OpdRepository {
       conds.push(`(i.created_at AT TIME ZONE 'Asia/Kolkata')::date = $${params.length}::date`);
     }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    const res = await this.pool.query(`${this.invoiceSelectSql} ${where} ORDER BY i.created_at DESC LIMIT 200`, params);
+    const limitSql = limit === null ? '' : `LIMIT $${params.length + 1}`;
+    if (limit !== null) params.push(limit);
+    const res = await this.pool.query(`${this.invoiceSelectSql} ${where} ORDER BY i.created_at DESC ${limitSql}`, params);
     return Promise.all(res.rows.map((r) => this.hydrateInvoice(r)));
   }
 
@@ -1472,7 +1478,7 @@ export class PostgresOpdRepository implements OpdRepository {
   }
 
   async getCashDrawerReport(date: string): Promise<CashDrawerReportDto> {
-    const dayInvoices = await this.listInvoices({ date });
+    const dayInvoices = await this.listInvoices({ date }, null);
     let totalBilledInr = 0;
     let totalDiscountsInr = 0;
     let collectedCashInr = 0;

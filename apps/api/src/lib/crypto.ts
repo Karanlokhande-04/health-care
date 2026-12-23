@@ -52,15 +52,16 @@ export function sha256Hex(value: string): string {
 }
 
 export function timingSafeEqualStr(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
-// AES-256-GCM encryption for TOTP secrets stored at rest
+// AES-256-GCM encryption for TOTP secrets stored at rest (HKDF-SHA256 derived key)
 function deriveEncKey(secret: string): Buffer {
-  return crypto.createHash('sha256').update(`vitalcare-mfa:${secret}`).digest();
+  return Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(secret, 'utf8'), Buffer.from('vitalcare-opd-salt'), Buffer.from('mfa-totp-v1'), 32)
+  );
 }
 
 export function encryptSecret(plaintext: string, masterSecret: string): string {
