@@ -1,0 +1,27 @@
+{
+  "name": "vitalcare-opd",
+  "private": true,
+  "version": "2.0.0-alpha.0",
+  "description": "Operations-first OPD management system for individual Indian hospitals",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@vitalcare/api",
+    "dev:web": "npm run dev --workspace=@vitalcare/web",
+    "build": "npm run build --workspace=@vitalcare/shared && npm run build --workspace=@vitalcare/api && npm run build --workspace=@vitalcare/web",
+    "typecheck": "tsc -b",
+    "test": "npm run test --workspace=@vitalcare/shared && npm run test --workspace=@vitalcare/api && npm run test --workspace=@vitalcare/web",
+    "db:up": "docker compose -f docker-compose.dev.yml up -d postgres",
+    "db:down": "docker compose -f docker-compose.dev.yml down",
+    "db:migrate": "npm run db:migrate --workspace=@vitalcare/api"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
+}

@@ -16,3 +16,4 @@ coverage/
 *.sql.gz
 *.age
 *.gpg
+*.tsbuildinfo

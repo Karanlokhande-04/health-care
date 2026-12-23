@@ -168,3 +168,19 @@
 2. **`pg_database_size('opd') >= 400 MB`** or **R2 bucket `>= 7 GB`**.
 3. **Available RAM `< 150 MB`** for 3 consecutive daily checks.
 4. **Hospital relies on it daily for live patients & billing.**
+
+---
+
+## 9. Work Division & Ownership (Parallel Execution Map)
+
+To prevent merge conflicts and split-brain bugs, work is strictly partitioned by folder:
+
+| Owner / Track | Folder | Responsibilities | Do NOT Touch |
+| --- | --- | --- | --- |
+| **Shared Contract** | `packages/shared/` | Zod schemas, domain types, error codes, clinical enums, IST/UHID/INR/`wa.me` helpers, unit tests | DB SQL or React UI |
+| **Backend API** | `apps/api/` | Fastify server, env validation, PG pool, SQL migrations, RBAC, audit trail, idempotency, booking lock, tests | `apps/web/` |
+| **Frontend Workbench** | `apps/web/` | Operations-first React UI, single API client, `@media print` A4/A5/80mm templates, keyboard flows, offline banner | `apps/api/` or `localStorage` for PHI |
+| **Infra & Safety** | `infra/` & `.github/` | Azure B1s provisioning (`systemd`), Postgres tuning, CF Tunnel template, `age`-encrypted R2 backup + restore drill, health cron, CI | App business logic |
+
+> **Rule for `fcc-claude` & Antigravity:** Always change `packages/shared/` **first** when altering any API request/response shape, then update `apps/api` and `apps/web` together, and verify `npm run typecheck && npm test && npm run build` passes before committing.
+
