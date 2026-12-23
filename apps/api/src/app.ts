@@ -5,58 +5,167 @@ import helmet from '@fastify/helmet';
 import Fastify, {
   type FastifyError,
   type FastifyInstance,
-  type FastifyServerOptions,
+  type FastifyReply,
+  type FastifyRequest,
 } from 'fastify';
+import {
+  AuditLogQuerySchema,
+  BumpPrioritySchema,
+  CreateAddendumSchema,
+  CreateAppointmentSchema,
+  CreateDepartmentSchema,
+  CreateInvoiceSchema,
+  CreatePatientSchema,
+  CreatePaymentLegSchema,
+  CreateRefundSchema,
+  CreateStaffSchema,
+  ERROR_CODES,
+  EnableMfaSchema,
+  LoginSchema,
+  QUEUE_STATUSES,
+  RecordVitalsSchema,
+  SaveEncounterDraftSchema,
+  UpdateDoctorPreferencesSchema,
+  UpdateHospitalSettingsSchema,
+  UpdatePatientSchema,
+  UpdateQueueStatusSchema,
+  VoidReceiptSchema,
+  type QueueStatus,
+  type Role,
+} from '@vitalcare/shared';
 import type { AppEnv } from './config/env.js';
-
-export type DbCheckFn = () => Promise<{
-  ok: boolean;
-  latencyMs?: number;
-  error?: string;
-}>;
+import {
+  buildTotpUri,
+  decryptSecret,
+  encryptSecret,
+  generateOpaqueToken,
+  generateTotpSecret,
+  hashPassword,
+  sha256Hex,
+  timingSafeEqualStr,
+  verifyPassword,
+  verifyTotpCode,
+} from './lib/crypto.js';
+import {
+  createDomainError,
+  type AppRepositoryError,
+  type AuditEntryInput,
+  type AuthUserRecord,
+  type OpdRepository,
+  type SessionRecord,
+} from './repositories/types.js';
 
 export interface BuildAppOptions {
   env: AppEnv;
-  checkDb?: DbCheckFn;
+  repo?: OpdRepository;
+  checkDb?: () => Promise<boolean | { ok: boolean; latencyMs?: number; error?: string }>;
+  enableLogger?: boolean;
   logger?: boolean;
 }
 
-const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._-]{8,64}$/;
+const SESSION_COOKIE = 'vc_session';
+const CSRF_COOKIE = 'vc_csrf';
+const REQUEST_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const PHI_REDACT_PATHS = [
-  'req.headers.cookie',
-  'req.headers.authorization',
-  'res.headers["set-cookie"]',
-  '*.password',
-  '*.passwordHash',
-  '*.password_hash',
-  '*.token',
-  '*.tokenHash',
-  '*.token_hash',
-  '*.phone',
-  '*.email',
-  '*.allergies',
-  '*.mfaSecret',
-  '*.mfa_secret_encrypted',
-];
+declare module 'fastify' {
+  interface FastifyRequest {
+    authUser?: AuthUserRecord;
+    authSession?: SessionRecord;
+  }
+}
 
-function isErrorWithCode(err: unknown): err is FastifyError & { code: string } {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    'code' in err &&
-    typeof (err as { code: unknown }).code === 'string'
-  );
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+function sendError(
+  reply: FastifyReply,
+  statusCode: number,
+  code: string,
+  message: string,
+  requestId: string,
+  fieldErrors?: Record<string, string[]>
+) {
+  return reply.code(statusCode).send({
+    code,
+    message,
+    requestId,
+    ...(fieldErrors ? { fieldErrors } : {}),
+  });
+}
+
+function formatZodErrors(issues: ReadonlyArray<{ path: PropertyKey[]; message: string }>): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const issue of issues) {
+    const key = issue.path.map(String).join('.') || '_root';
+    out[key] = out[key] ?? [];
+    out[key].push(issue.message);
+  }
+  return out;
+}
+
+function parseBody<T>(
+  schema: { safeParse: (d: unknown) => { success: true; data: T } | { success: false; error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> } } },
+  data: unknown,
+  reply: FastifyReply,
+  requestId: string
+): T | null {
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) {
+    void sendError(reply, 400, ERROR_CODES.VALIDATION_ERROR, 'Validation failed', requestId, formatZodErrors(parsed.error.issues));
+    return null;
+  }
+  return parsed.data;
+}
+
+function actorFrom(req: FastifyRequest): AuditEntryInput {
+  return {
+    actorUserId: req.authUser?.id ?? null,
+    action: '',
+    entityType: '',
+    ipAddress: req.ip || null,
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 200) : null,
+    requestId: req.id,
+  };
+}
+
+function publicUser(u: AuthUserRecord) {
+  return {
+    id: u.id,
+    email: u.email,
+    phone: u.phone,
+    fullName: u.fullName,
+    role: u.role,
+    nmcRegNumber: u.nmcRegNumber,
+    qualification: u.qualification,
+    maxDiscountInr: u.maxDiscountInr,
+    mfaEnabled: u.mfaEnabled,
+    isActive: u.isActive,
+  };
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
-  const { env, checkDb, logger = env.NODE_ENV !== 'test' } = options;
+  const { env, repo, checkDb, enableLogger, logger } = options;
+  const shouldLog = logger ?? enableLogger ?? env.NODE_ENV !== 'test';
 
-  const loggerConfig: FastifyServerOptions['logger'] = logger
+  const loggerConfig = shouldLog
     ? {
         level: env.LOG_LEVEL,
         redact: {
-          paths: PHI_REDACT_PATHS,
+          paths: [
+            'req.headers.cookie',
+            'req.headers.authorization',
+            'req.headers["x-csrf-token"]',
+            '*.password',
+            '*.passwordHash',
+            '*.token',
+            '*.totpCode',
+            '*.phone',
+            '*.email',
+            '*.allergies',
+          ],
           censor: '[REDACTED]',
         },
       }
@@ -88,128 +197,656 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     referrerPolicy: { policy: 'no-referrer' },
   });
 
-  const allowedOrigins = new Set(env.ALLOWED_ORIGINS);
   await app.register(cors, {
-    origin: (origin, callback) => {
-      if (!origin) {
-        callback(null, true);
+    origin: (origin, cb) => {
+      if (!origin || env.ALLOWED_ORIGINS.includes(origin)) {
+        cb(null, true);
         return;
       }
-      callback(null, allowedOrigins.has(origin));
+      cb(null, false);
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
-    exposedHeaders: ['X-Request-Id'],
+    allowedHeaders: ['Content-Type', 'X-Request-Id', 'X-CSRF-Token', 'Idempotency-Key'],
+    exposedHeaders: ['X-Request-Id', 'X-Idempotent-Replay'],
   });
 
-  await app.register(cookie, {
-    secret: env.SESSION_SECRET,
-  });
+  await app.register(cookie);
 
-  app.addHook('onSend', async (request, reply, payload) => {
-    reply.header('X-Request-Id', request.id);
-    if (request.url === '/api' || request.url.startsWith('/api/')) {
+  app.addHook('onSend', async (req, reply, payload) => {
+    reply.header('X-Request-Id', req.id);
+    if (req.url.startsWith('/api/')) {
       reply.header('Cache-Control', 'no-store');
       reply.header('Pragma', 'no-cache');
     }
     return payload;
   });
 
-  app.setNotFoundHandler(async (request, reply) => {
-    return reply.code(404).send({
-      code: 'NOT_FOUND',
-      message: 'Route not found',
-      requestId: request.id,
-    });
+  app.setNotFoundHandler((req, reply) => {
+    return sendError(reply, 404, ERROR_CODES.NOT_FOUND, 'Route not found', req.id);
   });
 
-  app.setErrorHandler((error, request, reply) => {
-    const fastifyError = error as FastifyError;
-    const rawStatus =
-      typeof fastifyError.statusCode === 'number' ? fastifyError.statusCode : 500;
-    const statusCode = rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
-
-    if (fastifyError.validation) {
-      request.log.warn({ err: fastifyError, requestId: request.id }, 'Request validation failed');
-      return reply.code(400).send({
-        code: 'VALIDATION_ERROR',
-        message: 'Invalid request payload',
-        requestId: request.id,
-      });
+  app.setErrorHandler((err: FastifyError | AppRepositoryError, req, reply) => {
+    if ('validation' in err && err.validation) {
+      return sendError(reply, 400, ERROR_CODES.VALIDATION_ERROR, 'Request validation failed', req.id);
     }
-
-    if (statusCode >= 500) {
-      request.log.error({ err: fastifyError, requestId: request.id }, 'Unhandled server error');
-      return reply.code(statusCode).send({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Internal server error',
-        requestId: request.id,
-      });
+    const status =
+      typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : 500;
+    const isServer = status >= 500;
+    if (isServer) {
+      req.log.error({ err, requestId: req.id }, 'Unhandled server error');
     }
-
-    const code = isErrorWithCode(error) ? error.code : 'REQUEST_ERROR';
-    const message =
-      error instanceof Error && error.message ? error.message : 'Request failed';
-
-    return reply.code(statusCode).send({
-      code,
-      message,
-      requestId: request.id,
-    });
+    const code =
+      !isServer && typeof err.code === 'string'
+        ? err.code
+        : isServer
+          ? ERROR_CODES.INTERNAL_ERROR
+          : ERROR_CODES.BAD_REQUEST;
+    const message = isServer ? 'Internal server error' : err.message || 'Request failed';
+    return sendError(reply, status, code, message, req.id);
   });
 
-  app.get('/health', async () => {
-    const memory = process.memoryUsage();
+  // --- Liveness / Readiness / Non-PHI Meta ---
+  app.get('/health', async () => ({
+    status: 'ok',
+    service: '@vitalcare/api',
+    uptimeSec: Math.round(process.uptime()),
+    memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    timestamp: new Date().toISOString(),
+  }));
+
+  app.get('/ready', async (req, reply) => {
+    const raw = checkDb ? await checkDb() : { ok: true };
+    const result = typeof raw === 'boolean' ? { ok: raw } : raw;
+    if (!result.ok) {
+      return reply.code(503).send({
+        status: 'not_ready',
+        database: 'down',
+        code: ERROR_CODES.SERVICE_UNAVAILABLE,
+        message: 'Database is unavailable',
+        requestId: req.id,
+      });
+    }
     return {
-      status: 'ok',
-      service: '@vitalcare/api',
-      uptimeSec: Math.round(process.uptime() * 100) / 100,
-      memoryMb: Math.round((memory.rss / (1024 * 1024)) * 100) / 100,
+      status: 'ready',
+      database: 'up',
+      ...(result.latencyMs !== undefined ? { latencyMs: result.latencyMs } : {}),
       timestamp: new Date().toISOString(),
     };
   });
 
-  app.get('/ready', async (request, reply) => {
-    if (!checkDb) {
-      return reply.code(503).send({
-        status: 'not_ready',
-        database: 'unconfigured',
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Database health check is not configured',
-        requestId: request.id,
-        timestamp: new Date().toISOString(),
-      });
-    }
-
-    const result = await checkDb();
-    if (!result.ok) {
-      request.log.warn({ requestId: request.id }, 'Readiness check failed: database unavailable');
-      return reply.code(503).send({
-        status: 'not_ready',
-        database: 'down',
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Database is unavailable',
-        requestId: request.id,
-        timestamp: new Date().toISOString(),
-      });
-    }
-
-    return reply.code(200).send({
-      status: 'ready',
-      database: 'up',
-      latencyMs: result.latencyMs,
-      timestamp: new Date().toISOString(),
-    });
-  });
-
   app.get('/api/v1/meta', async () => {
+    if (repo) {
+      try {
+        const settings = await repo.getHospitalSettings();
+        return {
+          name: settings.name,
+          timezone: settings.timezone,
+          erHotline: settings.erHotline,
+          apiVersion: 'v1',
+        };
+      } catch {
+        // Fall through to env metadata
+      }
+    }
     return {
       name: env.HOSPITAL_NAME,
       timezone: env.HOSPITAL_TIMEZONE,
       erHotline: env.EMERGENCY_HOTLINE,
       apiVersion: 'v1',
     };
+  });
+
+  if (!repo) {
+    return app;
+  }
+
+  // --- In-memory Login Rate Limiter (50 req / 15 min per IP+email) ---
+  const loginBuckets = new Map<string, RateBucket>();
+  function checkLoginRateLimit(key: string): boolean {
+    const now = Date.now();
+    const bucket = loginBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      loginBuckets.set(key, { count: 1, resetAt: now + 15 * 60_000 });
+      return true;
+    }
+    if (bucket.count >= 20) return false;
+    bucket.count += 1;
+    return true;
+  }
+
+  // --- Auth & RBAC Helpers ---
+  async function authenticate(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+    const rawToken = req.cookies[SESSION_COOKIE];
+    if (!rawToken) {
+      void sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, 'Authentication required', req.id);
+      return false;
+    }
+    const found = await repo!.findActiveSessionByTokenHash(sha256Hex(rawToken));
+    if (!found) {
+      void sendError(reply, 401, ERROR_CODES.UNAUTHORIZED, 'Invalid or revoked session', req.id);
+      return false;
+    }
+    if (!found.user.isActive) {
+      await repo!.revokeSession(found.session.id);
+      void sendError(reply, 403, ERROR_CODES.ACCOUNT_DEACTIVATED, 'Account has been deactivated', req.id);
+      return false;
+    }
+    const now = Date.now();
+    if (new Date(found.session.expiresAt).getTime() < now) {
+      await repo!.revokeSession(found.session.id);
+      void sendError(reply, 401, ERROR_CODES.SESSION_EXPIRED, 'Session expired. Please sign in again.', req.id);
+      return false;
+    }
+    const idleMs = env.SESSION_IDLE_MINUTES * 60_000;
+    if (now - new Date(found.session.lastSeenAt).getTime() > idleMs) {
+      await repo!.revokeSession(found.session.id);
+      void sendError(reply, 401, ERROR_CODES.SESSION_EXPIRED, 'Session locked due to inactivity. Please sign in again.', req.id);
+      return false;
+    }
+    // Enforce CSRF token for all state-changing requests
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const csrfHeader = req.headers['x-csrf-token'];
+      if (typeof csrfHeader !== 'string' || !csrfHeader) {
+        void sendError(reply, 403, ERROR_CODES.CSRF_INVALID, 'Missing CSRF token header', req.id);
+        return false;
+      }
+      if (!timingSafeEqualStr(sha256Hex(csrfHeader), found.session.csrfTokenHash)) {
+        void sendError(reply, 403, ERROR_CODES.CSRF_INVALID, 'Invalid CSRF token', req.id);
+        return false;
+      }
+    }
+    await repo!.touchSession(found.session.id);
+    req.authUser = found.user;
+    req.authSession = found.session;
+    return true;
+  }
+
+  function requireRoles(allowed: Role[]) {
+    return async (req: FastifyRequest, reply: FastifyReply) => {
+      const ok = await authenticate(req, reply);
+      if (!ok) return reply;
+      if (!allowed.includes(req.authUser!.role)) {
+        return sendError(
+          reply,
+          403,
+          ERROR_CODES.FORBIDDEN,
+          `This action requires role: ${allowed.join(' or ')}`,
+          req.id
+        );
+      }
+    };
+  }
+
+  const anyStaff = requireRoles(['ADMIN', 'RECEPTION', 'DOCTOR']);
+  const adminOnly = requireRoles(['ADMIN']);
+  const doctorOrAdmin = requireRoles(['DOCTOR', 'ADMIN']);
+  const receptionOrAdmin = requireRoles(['RECEPTION', 'ADMIN']);
+
+  function ensureUuid(id: string, reply: FastifyReply, requestId: string): boolean {
+    if (!UUID_PATTERN.test(id)) {
+      void sendError(reply, 400, ERROR_CODES.VALIDATION_ERROR, 'Invalid identifier format', requestId);
+      return false;
+    }
+    return true;
+  }
+
+  // --- Auth Routes ---
+  app.post('/api/v1/auth/login', async (req, reply) => {
+    const body = parseBody(LoginSchema, req.body, reply, req.id);
+    if (!body) return;
+
+    const rateKey = `${req.ip}:${body.email.toLowerCase()}`;
+    if (!checkLoginRateLimit(rateKey)) {
+      return sendError(reply, 429, ERROR_CODES.RATE_LIMITED, 'Too many login attempts. Try again in 15 minutes.', req.id);
+    }
+
+    const user = await repo.findUserByEmail(body.email);
+    if (!user) {
+      return sendError(reply, 401, ERROR_CODES.INVALID_CREDENTIALS, 'Invalid email or password', req.id);
+    }
+    if (!user.isActive) {
+      return sendError(reply, 403, ERROR_CODES.ACCOUNT_DEACTIVATED, 'Account has been deactivated by admin', req.id);
+    }
+    const pwdOk = await verifyPassword(body.password, user.passwordHash);
+    if (!pwdOk) {
+      await repo.writeAuditLog({
+        ...actorFrom(req),
+        actorUserId: user.id,
+        action: 'AUTH_LOGIN_FAILED',
+        entityType: 'user',
+        entityId: user.id,
+      });
+      return sendError(reply, 401, ERROR_CODES.INVALID_CREDENTIALS, 'Invalid email or password', req.id);
+    }
+
+    if (user.mfaEnabled && user.mfaSecretEncrypted) {
+      if (!body.totpCode) {
+        return sendError(reply, 401, ERROR_CODES.MFA_REQUIRED, 'Enter your 6-digit authenticator code', req.id);
+      }
+      const secret = decryptSecret(user.mfaSecretEncrypted, env.SESSION_SECRET);
+      if (!verifyTotpCode(secret, body.totpCode)) {
+        return sendError(reply, 401, ERROR_CODES.MFA_INVALID, 'Invalid authenticator code', req.id);
+      }
+    }
+
+    const rawSessionToken = generateOpaqueToken(32);
+    const rawCsrfToken = generateOpaqueToken(24);
+    const expiresAt = new Date(Date.now() + 12 * 60 * 60_000);
+    await repo.createSession({
+      tokenHash: sha256Hex(rawSessionToken),
+      csrfTokenHash: sha256Hex(rawCsrfToken),
+      userId: user.id,
+      ipAddress: req.ip || null,
+      userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 200) : null,
+      expiresAt,
+    });
+
+    await repo.writeAuditLog({
+      ...actorFrom(req),
+      actorUserId: user.id,
+      action: 'AUTH_LOGIN_SUCCESS',
+      entityType: 'user',
+      entityId: user.id,
+    });
+
+    reply.setCookie(SESSION_COOKIE, rawSessionToken, {
+      httpOnly: true,
+      secure: env.COOKIE_SECURE,
+      sameSite: 'lax',
+      path: '/',
+      expires: expiresAt,
+    });
+    reply.setCookie(CSRF_COOKIE, rawCsrfToken, {
+      httpOnly: false,
+      secure: env.COOKIE_SECURE,
+      sameSite: 'lax',
+      path: '/',
+      expires: expiresAt,
+    });
+
+    return {
+      user: publicUser(user),
+      csrfToken: rawCsrfToken,
+      idleTimeoutMinutes: env.SESSION_IDLE_MINUTES,
+    };
+  });
+
+  app.post('/api/v1/auth/logout', { preHandler: anyStaff }, async (req, reply) => {
+    await repo.revokeSession(req.authSession!.id);
+    await repo.writeAuditLog({
+      ...actorFrom(req),
+      action: 'AUTH_LOGOUT',
+      entityType: 'user',
+      entityId: req.authUser!.id,
+    });
+    reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    reply.clearCookie(CSRF_COOKIE, { path: '/' });
+    return reply.code(204).send();
+  });
+
+  app.get('/api/v1/auth/me', { preHandler: anyStaff }, async (req) => ({
+    user: publicUser(req.authUser!),
+    csrfToken: typeof req.cookies[CSRF_COOKIE] === 'string' ? req.cookies[CSRF_COOKIE] : null,
+    idleTimeoutMinutes: env.SESSION_IDLE_MINUTES,
+  }));
+
+  app.post('/api/v1/auth/mfa/setup', { preHandler: anyStaff }, async (req) => {
+    const secret = generateTotpSecret();
+    await repo.saveUserMfaSecret(req.authUser!.id, encryptSecret(secret, env.SESSION_SECRET), false);
+    return {
+      secret,
+      otpauthUri: buildTotpUri(secret, req.authUser!.email, env.HOSPITAL_NAME),
+    };
+  });
+
+  app.post('/api/v1/auth/mfa/enable', { preHandler: anyStaff }, async (req, reply) => {
+    const body = parseBody(EnableMfaSchema, req.body, reply, req.id);
+    if (!body) return;
+    if (!req.authUser!.mfaSecretEncrypted) {
+      return sendError(reply, 400, ERROR_CODES.BAD_REQUEST, 'Run MFA setup first', req.id);
+    }
+    const secret = decryptSecret(req.authUser!.mfaSecretEncrypted, env.SESSION_SECRET);
+    if (!verifyTotpCode(secret, body.code)) {
+      return sendError(reply, 400, ERROR_CODES.MFA_INVALID, 'Invalid 6-digit code. Check device clock and try again.', req.id);
+    }
+    await repo.saveUserMfaSecret(req.authUser!.id, req.authUser!.mfaSecretEncrypted, true);
+    await repo.writeAuditLog({
+      ...actorFrom(req),
+      action: 'AUTH_MFA_ENABLED',
+      entityType: 'user',
+      entityId: req.authUser!.id,
+    });
+    return { mfaEnabled: true };
+  });
+
+  // --- Hospital Settings, Departments & Staff ---
+  app.get('/api/v1/settings', { preHandler: anyStaff }, async () => repo.getHospitalSettings());
+
+  app.patch('/api/v1/settings', { preHandler: adminOnly }, async (req, reply) => {
+    const body = parseBody(UpdateHospitalSettingsSchema, req.body, reply, req.id);
+    if (!body) return;
+    return repo.updateHospitalSettings(body, actorFrom(req));
+  });
+
+  app.get('/api/v1/departments', { preHandler: anyStaff }, async () => repo.listDepartments());
+
+  app.post('/api/v1/departments', { preHandler: adminOnly }, async (req, reply) => {
+    const body = parseBody(CreateDepartmentSchema, req.body, reply, req.id);
+    if (!body) return;
+    const dept = await repo.createDepartment(body, actorFrom(req));
+    return reply.code(201).send(dept);
+  });
+
+  app.get('/api/v1/staff', { preHandler: anyStaff }, async (req) => {
+    const all = await repo.listStaff();
+    return req.authUser!.role === 'ADMIN' ? all : all.filter((s) => s.isActive);
+  });
+
+  app.get('/api/v1/doctors', { preHandler: anyStaff }, async () => {
+    const all = await repo.listStaff();
+    return all.filter((s) => s.role === 'DOCTOR' && s.isActive);
+  });
+
+  app.post('/api/v1/staff', { preHandler: adminOnly }, async (req, reply) => {
+    const body = parseBody(CreateStaffSchema, req.body, reply, req.id);
+    if (!body) return;
+    const tempPassword = body.password ?? generateOpaqueToken(12);
+    const passwordHash = await hashPassword(tempPassword);
+    const staff = await repo.createStaff({ ...body, passwordHash }, actorFrom(req));
+    return reply.code(201).send(staff);
+  });
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/staff/:id/deactivate',
+    { preHandler: adminOnly },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      if (req.params.id === req.authUser!.id) {
+        return sendError(reply, 400, ERROR_CODES.BAD_REQUEST, 'You cannot deactivate your own active account', req.id);
+      }
+      return repo.deactivateStaff(req.params.id, actorFrom(req));
+    }
+  );
+
+  app.put('/api/v1/doctors/me/preferences', { preHandler: doctorOrAdmin }, async (req, reply) => {
+    const body = parseBody(UpdateDoctorPreferencesSchema, req.body, reply, req.id);
+    if (!body) return;
+    return repo.updateDoctorPreferences(req.authUser!.id, body, actorFrom(req));
+  });
+
+  // --- Patients ---
+  app.get<{ Querystring: { q?: string } }>('/api/v1/patients', { preHandler: anyStaff }, async (req) => {
+    return repo.searchPatients(req.query.q ?? '', 50);
+  });
+
+  app.get<{ Querystring: { phone?: string; fullName?: string } }>(
+    '/api/v1/patients/duplicates',
+    { preHandler: anyStaff },
+    async (req) => {
+      if (!req.query.phone && !req.query.fullName) return [];
+      return repo.findPotentialDuplicates({
+        phone: req.query.phone,
+        fullName: req.query.fullName ?? '',
+      });
+    }
+  );
+
+  app.get<{ Params: { id: string } }>('/api/v1/patients/:id', { preHandler: anyStaff }, async (req, reply) => {
+    if (!ensureUuid(req.params.id, reply, req.id)) return;
+    const patient = await repo.getPatientById(req.params.id);
+    if (!patient) return sendError(reply, 404, ERROR_CODES.NOT_FOUND, 'Patient not found', req.id);
+    const [appointments, vitals, encounters, invoices] = await Promise.all([
+      repo.listAppointments({ patientId: patient.id }),
+      repo.listVitalsByPatient(patient.id),
+      repo.listEncountersByPatient(patient.id),
+      repo.listInvoices({ patientId: patient.id }),
+    ]);
+    await repo.writeAuditLog({
+      ...actorFrom(req),
+      action: 'PATIENT_VIEW',
+      entityType: 'patient',
+      entityId: patient.id,
+    });
+    return { patient, appointments, vitals, encounters, invoices };
+  });
+
+  app.post('/api/v1/patients', { preHandler: anyStaff }, async (req, reply) => {
+    const body = parseBody(CreatePatientSchema, req.body, reply, req.id);
+    if (!body) return;
+    const duplicates = body.isUnknownEmergency
+      ? []
+      : await repo.findPotentialDuplicates({ phone: body.phone, fullName: body.fullName });
+    const patient = await repo.createPatient(body, actorFrom(req));
+    return reply.code(201).send({ patient, potentialDuplicates: duplicates });
+  });
+
+  app.patch<{ Params: { id: string } }>('/api/v1/patients/:id', { preHandler: anyStaff }, async (req, reply) => {
+    if (!ensureUuid(req.params.id, reply, req.id)) return;
+    const body = parseBody(UpdatePatientSchema, req.body, reply, req.id);
+    if (!body) return;
+    return repo.updatePatient(req.params.id, body, actorFrom(req));
+  });
+
+  // --- Appointments & Queue ---
+  app.get<{ Querystring: { date?: string; doctorId?: string; status?: string } }>(
+    '/api/v1/appointments',
+    { preHandler: anyStaff },
+    async (req) => {
+      const status =
+        req.query.status && (QUEUE_STATUSES as readonly string[]).includes(req.query.status)
+          ? (req.query.status as QueueStatus)
+          : undefined;
+      return repo.listAppointments({
+        queueDate: req.query.date,
+        doctorId: req.query.doctorId,
+        status,
+      });
+    }
+  );
+
+  app.get<{ Params: { id: string } }>('/api/v1/appointments/:id', { preHandler: anyStaff }, async (req, reply) => {
+    if (!ensureUuid(req.params.id, reply, req.id)) return;
+    const apt = await repo.getAppointmentById(req.params.id);
+    if (!apt) return sendError(reply, 404, ERROR_CODES.NOT_FOUND, 'Appointment not found', req.id);
+    const [vitals, encounter] = await Promise.all([
+      repo.listVitalsByAppointment(apt.id),
+      repo.getEncounterByAppointment(apt.id),
+    ]);
+    return { appointment: apt, vitals, encounter };
+  });
+
+  app.post('/api/v1/appointments', { preHandler: anyStaff }, async (req, reply) => {
+    const body = parseBody(CreateAppointmentSchema, req.body, reply, req.id);
+    if (!body) return;
+    const idempotencyKey =
+      typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()
+        ? req.headers['idempotency-key'].trim().slice(0, 128)
+        : undefined;
+    const result = await repo.createAppointment({ ...body, idempotencyKey }, actorFrom(req));
+    if (result.replayed) reply.header('X-Idempotent-Replay', 'true');
+    return reply.code(result.replayed ? 200 : 201).send(result.appointment);
+  });
+
+  app.patch<{ Params: { id: string } }>(
+    '/api/v1/appointments/:id/status',
+    { preHandler: anyStaff },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const body = parseBody(UpdateQueueStatusSchema, req.body, reply, req.id);
+      if (!body) return;
+      return repo.updateQueueStatus(req.params.id, body.status, body.reason, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/appointments/:id/priority',
+    { preHandler: anyStaff },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const body = parseBody(BumpPrioritySchema, req.body, reply, req.id);
+      if (!body) return;
+      return repo.bumpPriority(req.params.id, body, actorFrom(req));
+    }
+  );
+
+  // --- Vitals ---
+  app.post('/api/v1/vitals', { preHandler: anyStaff }, async (req, reply) => {
+    const body = parseBody(RecordVitalsSchema, req.body, reply, req.id);
+    if (!body) return;
+    const entry = await repo.recordVitals(body, actorFrom(req));
+    return reply.code(201).send(entry);
+  });
+
+  // --- Encounters & Prescriptions ---
+  app.put<{ Params: { appointmentId: string } }>(
+    '/api/v1/appointments/:appointmentId/encounter',
+    { preHandler: doctorOrAdmin },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.appointmentId, reply, req.id)) return;
+      const body = parseBody(SaveEncounterDraftSchema, req.body, reply, req.id);
+      if (!body) return;
+      return repo.saveEncounterDraft(req.params.appointmentId, body, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/encounters/:id/sign',
+    { preHandler: doctorOrAdmin },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      return repo.signEncounter(req.params.id, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/encounters/:id/addenda',
+    { preHandler: doctorOrAdmin },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const body = parseBody(CreateAddendumSchema, req.body, reply, req.id);
+      if (!body) return;
+      return reply.code(201).send(await repo.addEncounterAddendum(req.params.id, body, actorFrom(req)));
+    }
+  );
+
+  app.get<{ Params: { id: string } }>('/api/v1/encounters/:id', { preHandler: anyStaff }, async (req, reply) => {
+    if (!ensureUuid(req.params.id, reply, req.id)) return;
+    const enc = await repo.getEncounterById(req.params.id);
+    if (!enc) return sendError(reply, 404, ERROR_CODES.NOT_FOUND, 'Encounter not found', req.id);
+    const patient = await repo.getPatientById(enc.patientId);
+    const settings = await repo.getHospitalSettings();
+    return { encounter: enc, patient, hospital: settings };
+  });
+
+  // --- Billing & Cash Drawer (NO DELETE allowed!) ---
+  app.get<{ Querystring: { date?: string; status?: string; patientId?: string } }>(
+    '/api/v1/invoices',
+    { preHandler: anyStaff },
+    async (req) => repo.listInvoices(req.query)
+  );
+
+  app.get<{ Params: { id: string } }>('/api/v1/invoices/:id', { preHandler: anyStaff }, async (req, reply) => {
+    if (!ensureUuid(req.params.id, reply, req.id)) return;
+    const inv = await repo.getInvoiceById(req.params.id);
+    if (!inv) return sendError(reply, 404, ERROR_CODES.NOT_FOUND, 'Invoice not found', req.id);
+    return inv;
+  });
+
+  app.post('/api/v1/invoices', { preHandler: receptionOrAdmin }, async (req, reply) => {
+    const body = parseBody(CreateInvoiceSchema, req.body, reply, req.id);
+    if (!body) return;
+    const idempotencyKey =
+      typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()
+        ? req.headers['idempotency-key'].trim().slice(0, 128)
+        : undefined;
+    const res = await repo.createInvoice(
+      {
+        ...body,
+        idempotencyKey,
+        actorMaxDiscountInr: req.authUser!.maxDiscountInr,
+        actorRole: req.authUser!.role,
+      },
+      actorFrom(req)
+    );
+    if (res.replayed) reply.header('X-Idempotent-Replay', 'true');
+    return reply.code(res.replayed ? 200 : 201).send(res.invoice);
+  });
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/invoices/:id/payments',
+    { preHandler: receptionOrAdmin },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const body = parseBody(CreatePaymentLegSchema, req.body, reply, req.id);
+      if (!body) return;
+      return repo.addPaymentLeg(req.params.id, body, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/invoices/:id/void',
+    { preHandler: adminOnly },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const body = parseBody(VoidReceiptSchema, req.body, reply, req.id);
+      if (!body) return;
+      return repo.voidInvoice(req.params.id, body.reason, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/invoices/:id/refund',
+    { preHandler: adminOnly },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      const body = parseBody(CreateRefundSchema, req.body, reply, req.id);
+      if (!body) return;
+      return repo.refundInvoice(req.params.id, body, actorFrom(req));
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/invoices/:id/reprint',
+    { preHandler: anyStaff },
+    async (req, reply) => {
+      if (!ensureUuid(req.params.id, reply, req.id)) return;
+      return repo.recordReceiptReprint(req.params.id, actorFrom(req));
+    }
+  );
+
+  // Explicitly refuse DELETE on receipts with clear domain error
+  app.delete<{ Params: { id: string } }>(
+    '/api/v1/invoices/:id',
+    { preHandler: anyStaff },
+    async (_req, reply) => {
+      throw createDomainError(
+        405,
+        ERROR_CODES.RECEIPT_IMMUTABLE,
+        'Paid/issued receipts cannot be deleted. Use POST /api/v1/invoices/:id/void with a reason instead.'
+      );
+      return reply;
+    }
+  );
+
+  app.get<{ Querystring: { date?: string } }>(
+    '/api/v1/reports/cash-drawer',
+    { preHandler: receptionOrAdmin },
+    async (req) => {
+      const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      return repo.getCashDrawerReport(req.query.date || todayIst);
+    }
+  );
+
+  // --- Immutable Audit Log Viewer (ADMIN only) ---
+  app.get('/api/v1/audit-logs', { preHandler: adminOnly }, async (req, reply) => {
+    const parsed = AuditLogQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      return sendError(reply, 400, ERROR_CODES.VALIDATION_ERROR, 'Invalid audit query parameters', req.id);
+    }
+    return repo.listAuditLogs(parsed.data);
   });
 
   return app;

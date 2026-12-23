@@ -1,312 +1,352 @@
-export type FieldErrors = Readonly<Record<string, readonly string[]>>;
+import type {
+  AppointmentDto,
+  AuditLogDto,
+  BumpPriority,
+  CashDrawerReportDto,
+  CreateAddendum,
+  CreateAppointment,
+  CreateDepartment,
+  CreateInvoice,
+  CreatePatientInput,
+  CreatePaymentLeg,
+  CreateRefund,
+  CreateStaffInput,
+  DepartmentDto,
+  EncounterDto,
+  FavoriteMedicine,
+  HospitalSettingsDto,
+  InvoiceDto,
+  NoteTemplate,
+  PatientDto,
+  QueueStatus,
+  RecordVitals,
+  Role,
+  SaveEncounterDraft,
+  StaffDto,
+  UpdateHospitalSettings,
+  UpdatePatient,
+  VitalsDto,
+} from '@vitalcare/shared';
 
-export interface ApiErrorOptions {
-  readonly status: number;
-  readonly code: string;
-  readonly message: string;
-  readonly requestId?: string;
-  readonly fieldErrors?: FieldErrors;
-  readonly cause?: unknown;
+export interface ApiErrorPayload {
+  code?: string;
+  message?: string;
+  requestId?: string;
+  fieldErrors?: Record<string, string[]>;
 }
 
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | undefined;
-  readonly fieldErrors: FieldErrors | undefined;
+  readonly fieldErrors: Record<string, string[]> | undefined;
 
-  constructor(options: ApiErrorOptions) {
-    super(options.message, options.cause !== undefined ? { cause: options.cause } : undefined);
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId?: string,
+    fieldErrors?: Record<string, string[]>
+  ) {
+    super(message);
     this.name = 'ApiError';
-    this.status = options.status;
-    this.code = options.code;
-    this.requestId = options.requestId;
-    this.fieldErrors = options.fieldErrors;
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+    this.fieldErrors = fieldErrors;
   }
-}
-
-export interface ApiRequestOptions extends Omit<RequestInit, 'signal'> {
-  readonly timeoutMs?: number;
-  readonly idempotencyKey?: string;
-  readonly signal?: AbortSignal;
 }
 
 export interface HealthResponse {
-  readonly status: string;
-  readonly service?: string;
-  readonly uptimeSeconds?: number;
-  readonly timestamp?: string;
+  status: string;
+  service: string;
+  uptimeSec: number;
+  memoryMb: number;
+  timestamp: string;
 }
 
 export interface ReadyResponse {
-  readonly status: string;
-  readonly database?: string;
-  readonly timestamp?: string;
-  readonly checks?: Readonly<Record<string, string>>;
+  status: string;
+  database: string;
+  latencyMs?: number;
+  timestamp?: string;
 }
 
 export interface MetaResponse {
-  readonly service?: string;
-  readonly version?: string;
-  readonly phase?: string;
-  readonly timezone?: string;
-  readonly hospitalName?: string;
-  readonly hospitalCode?: string;
-  readonly emergencyHotline?: string;
+  name: string;
+  timezone: string;
+  erHotline: string;
+  apiVersion: string;
 }
 
-export interface TimedResponse<T> {
-  readonly data: T;
-  readonly latencyMs: number;
+export interface AuthUser {
+  id: string;
+  email: string;
+  phone: string | null;
+  fullName: string;
+  role: Role;
+  nmcRegNumber: string | null;
+  qualification: string | null;
+  maxDiscountInr: number;
+  mfaEnabled: boolean;
+  isActive: boolean;
 }
 
-const DEFAULT_API_BASE_URL = 'http://localhost:4000/api/v1';
+export interface AuthSessionResponse {
+  user: AuthUser;
+  csrfToken: string | null;
+  idleTimeoutMinutes: number;
+}
+
+export interface ApiRequestOptions extends Omit<RequestInit, 'body'> {
+  body?: unknown;
+  timeoutMs?: number;
+  idempotencyKey?: string;
+}
+
 const DEFAULT_TIMEOUT_MS = 10_000;
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:4000/api/v1';
+export const API_BASE_URL = RAW_API_BASE.replace(/\/+$/, '');
+const API_ORIGIN = API_BASE_URL.replace(/\/api\/v\d+$/, '');
 
-function trimTrailingSlash(value: string): string {
-  return value.replace(/\/+$/, '');
+let currentCsrfToken: string | null = null;
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setCsrfToken(token: string | null): void {
+  currentCsrfToken = token;
 }
 
-export function getApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL?.trim();
-  return trimTrailingSlash(configured && configured.length > 0 ? configured : DEFAULT_API_BASE_URL);
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
 }
 
-export function getApiOrigin(): string {
-  const baseUrl = getApiBaseUrl();
-  if (baseUrl.startsWith('http://') || baseUrl.startsWith('https://')) {
-    try {
-      return new URL(baseUrl).origin;
-    } catch {
-      return baseUrl;
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${name}=`)) {
+      return decodeURIComponent(trimmed.slice(name.length + 1));
     }
   }
-  const stripped = baseUrl.replace(/\/api(?:\/v\d+)?$/, '');
-  return trimTrailingSlash(stripped);
+  return null;
 }
 
-function resolveRequestUrl(path: string): string {
-  if (path.startsWith('http://') || path.startsWith('https://')) {
-    return path;
-  }
-  const base = getApiBaseUrl();
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${base}${normalizedPath}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseFieldErrors(raw: unknown): FieldErrors | undefined {
-  if (!isRecord(raw)) {
-    return undefined;
-  }
-  const parsed: Record<string, readonly string[]> = {};
-  let hasEntry = false;
-
-  for (const [field, value] of Object.entries(raw)) {
-    if (Array.isArray(value)) {
-      const messages = value.filter((item): item is string => typeof item === 'string' && item.length > 0);
-      if (messages.length > 0) {
-        parsed[field] = messages;
-        hasEntry = true;
-      }
-    } else if (typeof value === 'string' && value.length > 0) {
-      parsed[field] = [value];
-      hasEntry = true;
-    }
-  }
-
-  return hasEntry ? parsed : undefined;
-}
-
-function extractRequestId(body: unknown, response: Response): string | undefined {
-  if (isRecord(body)) {
-    if (typeof body.requestId === 'string' && body.requestId.length > 0) {
-      return body.requestId;
-    }
-    if (isRecord(body.error) && typeof body.error.requestId === 'string' && body.error.requestId.length > 0) {
-      return body.error.requestId;
-    }
-  }
-  const headerId = response.headers.get('x-request-id');
-  return headerId && headerId.length > 0 ? headerId : undefined;
-}
-
-function parseErrorResponse(response: Response, payload: unknown): ApiError {
-  const requestId = extractRequestId(payload, response);
-  let code = `HTTP_${response.status}`;
-  let message = response.statusText || `Request failed with status ${response.status}`;
-  let fieldErrors: FieldErrors | undefined;
-
-  if (isRecord(payload)) {
-    const source = isRecord(payload.error) ? payload.error : payload;
-
-    if (typeof source.code === 'string' && source.code.length > 0) {
-      code = source.code;
-    }
-    if (typeof source.message === 'string' && source.message.length > 0) {
-      message = source.message;
-    } else if (typeof payload.message === 'string' && payload.message.length > 0) {
-      message = payload.message;
-    }
-    fieldErrors = parseFieldErrors(source.fieldErrors ?? payload.fieldErrors);
-  }
-
-  return new ApiError({
-    status: response.status,
-    code,
-    message,
-    requestId,
-    fieldErrors,
-  });
-}
-
-async function safeParseJson(response: Response): Promise<unknown> {
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json')) {
-    return undefined;
-  }
-  try {
-    return (await response.json()) as unknown;
-  } catch {
-    return undefined;
-  }
+function resolveUrl(path: string): string {
+  if (/^https?:\/\//.test(path)) return path;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE_URL}${normalized}`;
 }
 
 export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, idempotencyKey, signal: callerSignal, headers: rawHeaders, ...rest } = options;
-
-  const headers = new Headers(rawHeaders);
-  if (!headers.has('Accept')) {
-    headers.set('Accept', 'application/json');
-  }
-  if (idempotencyKey && idempotencyKey.trim().length > 0) {
-    headers.set('Idempotency-Key', idempotencyKey.trim());
-  }
-  if (rest.body !== undefined && !(rest.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
+  const { body, timeoutMs = DEFAULT_TIMEOUT_MS, idempotencyKey, headers, signal, ...rest } = options;
 
   const controller = new AbortController();
-  let timedOut = false;
+  const timeoutId = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs);
 
-  const onCallerAbort = (): void => {
-    controller.abort(callerSignal?.reason);
-  };
+  const onExternalAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      controller.abort(callerSignal.reason);
-    } else {
-      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  const method = (rest.method ?? 'GET').toUpperCase();
+  const requestHeaders = new Headers(headers);
+  if (body !== undefined && !requestHeaders.has('Content-Type')) {
+    requestHeaders.set('Content-Type', 'application/json');
+  }
+  if (!requestHeaders.has('Accept')) {
+    requestHeaders.set('Accept', 'application/json');
+  }
+  if (idempotencyKey) {
+    requestHeaders.set('Idempotency-Key', idempotencyKey);
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrf = currentCsrfToken ?? readCookie('vc_csrf');
+    if (csrf && !requestHeaders.has('X-CSRF-Token')) {
+      requestHeaders.set('X-CSRF-Token', csrf);
     }
   }
 
-  const timeoutHandle = globalThis.setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  let response: Response;
   try {
-    response = await fetch(resolveRequestUrl(path), {
+    const response = await fetch(resolveUrl(path), {
       ...rest,
-      headers,
+      method,
+      headers: requestHeaders,
       credentials: 'include',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
-  } catch (error: unknown) {
-    if (timedOut) {
-      throw new ApiError({
-        status: 0,
-        code: 'TIMEOUT',
-        message: `Request timed out after ${timeoutMs}ms.`,
-        cause: error,
-      });
+
+    const headerRequestId = response.headers.get('X-Request-Id') ?? undefined;
+
+    if (!response.ok) {
+      let payload: ApiErrorPayload | null = null;
+      try {
+        const raw = (await response.json()) as ApiErrorPayload & { error?: ApiErrorPayload };
+        payload = raw.error && typeof raw.error === 'object' ? raw.error : raw;
+      } catch {
+        payload = null;
+      }
+      if (response.status === 401 && !path.includes('/auth/login') && onUnauthorizedHandler) {
+        onUnauthorizedHandler();
+      }
+      throw new ApiError(
+        response.status,
+        payload?.code ?? `HTTP_${response.status}`,
+        payload?.message ?? response.statusText ?? 'Request failed',
+        payload?.requestId ?? headerRequestId,
+        payload?.fieldErrors
+      );
     }
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new ApiError({
-        status: 0,
-        code: 'ABORTED',
-        message: 'Request was cancelled.',
-        cause: error,
-      });
+
+    if (response.status === 204) {
+      return undefined as T;
     }
-    throw new ApiError({
-      status: 0,
-      code: 'NETWORK_ERROR',
-      message: 'Unable to reach the VitalCare API server.',
-      cause: error,
-    });
+
+    const contentLength = response.headers.get('Content-Length');
+    if (contentLength === '0') {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+      throw new ApiError(0, 'TIMEOUT', `Request timed out after ${timeoutMs}ms`);
+    }
+    if (error instanceof TypeError) {
+      throw new ApiError(0, 'NETWORK_ERROR', 'Unable to reach the hospital API server');
+    }
+    throw new ApiError(0, 'UNKNOWN_ERROR', 'An unexpected network error occurred');
   } finally {
-    globalThis.clearTimeout(timeoutHandle);
-    callerSignal?.removeEventListener('abort', onCallerAbort);
-  }
-
-  if (!response.ok) {
-    const errorPayload = await safeParseJson(response);
-    throw parseErrorResponse(response, errorPayload);
-  }
-
-  if (response.status === 204 || response.status === 205) {
-    return undefined as T;
-  }
-
-  const contentLength = response.headers.get('content-length');
-  if (contentLength === '0') {
-    return undefined as T;
-  }
-
-  const text = await response.text();
-  if (text.trim().length === 0) {
-    return undefined as T;
-  }
-
-  try {
-    return JSON.parse(text) as T;
-  } catch (error: unknown) {
-    throw new ApiError({
-      status: response.status,
-      code: 'INVALID_JSON',
-      message: 'Server returned an invalid JSON response.',
-      requestId: response.headers.get('x-request-id') ?? undefined,
-      cause: error,
-    });
+    clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
 }
 
-export async function fetchHealth(signal?: AbortSignal): Promise<TimedResponse<HealthResponse>> {
-  const startedAt = performance.now();
-  const data = await apiRequest<HealthResponse>(`${getApiOrigin()}/health`, {
-    method: 'GET',
-    timeoutMs: 5_000,
-    signal,
-  });
-  return {
-    data,
-    latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
-  };
+export function fetchHealth(timeoutMs = 5000): Promise<HealthResponse> {
+  return apiRequest<HealthResponse>(`${API_ORIGIN}/health`, { timeoutMs });
 }
 
-export async function fetchReady(signal?: AbortSignal): Promise<TimedResponse<ReadyResponse>> {
-  const startedAt = performance.now();
-  const data = await apiRequest<ReadyResponse>(`${getApiOrigin()}/ready`, {
-    method: 'GET',
-    timeoutMs: 5_000,
-    signal,
-  });
-  return {
-    data,
-    latencyMs: Math.max(0, Math.round(performance.now() - startedAt)),
-  };
+export function fetchReady(timeoutMs = 5000): Promise<ReadyResponse> {
+  return apiRequest<ReadyResponse>(`${API_ORIGIN}/ready`, { timeoutMs });
 }
 
-export async function fetchMeta(signal?: AbortSignal): Promise<MetaResponse> {
-  return apiRequest<MetaResponse>('/meta', {
-    method: 'GET',
-    timeoutMs: 5_000,
-    signal,
-  });
+export function fetchMeta(timeoutMs = 5000): Promise<MetaResponse> {
+  return apiRequest<MetaResponse>('/meta', { timeoutMs });
 }
+
+export function createIdempotencyKey(prefix = 'op'): string {
+  const rand = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${rand}`;
+}
+
+export const opdApi = {
+  auth: {
+    login: (input: { email: string; password: string; totpCode?: string }) =>
+      apiRequest<AuthSessionResponse>('/auth/login', { method: 'POST', body: input }),
+    logout: () => apiRequest<void>('/auth/logout', { method: 'POST' }),
+    me: () => apiRequest<AuthSessionResponse>('/auth/me'),
+    setupMfa: () => apiRequest<{ secret: string; otpauthUri: string }>('/auth/mfa/setup', { method: 'POST' }),
+    enableMfa: (code: string) => apiRequest<{ mfaEnabled: boolean }>('/auth/mfa/enable', { method: 'POST', body: { code } }),
+  },
+  settings: {
+    get: () => apiRequest<HospitalSettingsDto>('/settings'),
+    update: (body: UpdateHospitalSettings) => apiRequest<HospitalSettingsDto>('/settings', { method: 'PATCH', body }),
+  },
+  departments: {
+    list: () => apiRequest<DepartmentDto[]>('/departments'),
+    create: (body: CreateDepartment) => apiRequest<DepartmentDto>('/departments', { method: 'POST', body }),
+  },
+  staff: {
+    list: () => apiRequest<StaffDto[]>('/staff'),
+    doctors: () => apiRequest<StaffDto[]>('/doctors'),
+    create: (body: CreateStaffInput) => apiRequest<StaffDto>('/staff', { method: 'POST', body }),
+    deactivate: (id: string) => apiRequest<StaffDto>(`/staff/${id}/deactivate`, { method: 'POST' }),
+    updateDoctorPrefs: (body: { favoriteMedicines: FavoriteMedicine[]; noteTemplates: NoteTemplate[] }) =>
+      apiRequest<StaffDto>('/doctors/me/preferences', { method: 'PUT', body }),
+  },
+  patients: {
+    search: (q: string) => apiRequest<PatientDto[]>(`/patients?q=${encodeURIComponent(q)}`),
+    duplicates: (phone: string, fullName: string) =>
+      apiRequest<PatientDto[]>(`/patients/duplicates?phone=${encodeURIComponent(phone)}&fullName=${encodeURIComponent(fullName)}`),
+    detail: (id: string) =>
+      apiRequest<{
+        patient: PatientDto;
+        appointments: AppointmentDto[];
+        vitals: VitalsDto[];
+        encounters: EncounterDto[];
+        invoices: InvoiceDto[];
+      }>(`/patients/${id}`),
+    create: (body: CreatePatientInput) =>
+      apiRequest<{ patient: PatientDto; potentialDuplicates: PatientDto[] }>('/patients', { method: 'POST', body }),
+    update: (id: string, body: UpdatePatient) =>
+      apiRequest<PatientDto>(`/patients/${id}`, { method: 'PATCH', body }),
+  },
+  appointments: {
+    list: (params: { date?: string; doctorId?: string; status?: QueueStatus } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.date) qs.set('date', params.date);
+      if (params.doctorId) qs.set('doctorId', params.doctorId);
+      if (params.status) qs.set('status', params.status);
+      const q = qs.toString();
+      return apiRequest<AppointmentDto[]>(`/appointments${q ? `?${q}` : ''}`);
+    },
+    detail: (id: string) =>
+      apiRequest<{ appointment: AppointmentDto; vitals: VitalsDto[]; encounter: EncounterDto | null }>(`/appointments/${id}`),
+    create: (body: CreateAppointment, idempotencyKey: string) =>
+      apiRequest<AppointmentDto>('/appointments', { method: 'POST', body, idempotencyKey }),
+    updateStatus: (id: string, status: QueueStatus, reason?: string) =>
+      apiRequest<AppointmentDto>(`/appointments/${id}/status`, { method: 'PATCH', body: { status, ...(reason ? { reason } : {}) } }),
+    bumpPriority: (id: string, body: BumpPriority) =>
+      apiRequest<AppointmentDto>(`/appointments/${id}/priority`, { method: 'POST', body }),
+  },
+  vitals: {
+    record: (body: RecordVitals) => apiRequest<VitalsDto>('/vitals', { method: 'POST', body }),
+  },
+  encounters: {
+    saveDraft: (appointmentId: string, body: SaveEncounterDraft) =>
+      apiRequest<EncounterDto>(`/appointments/${appointmentId}/encounter`, { method: 'PUT', body }),
+    sign: (encounterId: string) =>
+      apiRequest<EncounterDto>(`/encounters/${encounterId}/sign`, { method: 'POST' }),
+    addAddendum: (encounterId: string, body: CreateAddendum) =>
+      apiRequest<EncounterDto>(`/encounters/${encounterId}/addenda`, { method: 'POST', body }),
+    detail: (encounterId: string) =>
+      apiRequest<{ encounter: EncounterDto; patient: PatientDto; hospital: HospitalSettingsDto }>(`/encounters/${encounterId}`),
+  },
+  invoices: {
+    list: (params: { date?: string; status?: string; patientId?: string } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.date) qs.set('date', params.date);
+      if (params.status) qs.set('status', params.status);
+      if (params.patientId) qs.set('patientId', params.patientId);
+      const q = qs.toString();
+      return apiRequest<InvoiceDto[]>(`/invoices${q ? `?${q}` : ''}`);
+    },
+    create: (body: CreateInvoice, idempotencyKey: string) =>
+      apiRequest<InvoiceDto>('/invoices', { method: 'POST', body, idempotencyKey }),
+    addPayment: (id: string, body: CreatePaymentLeg) =>
+      apiRequest<InvoiceDto>(`/invoices/${id}/payments`, { method: 'POST', body }),
+    void: (id: string, reason: string) =>
+      apiRequest<InvoiceDto>(`/invoices/${id}/void`, { method: 'POST', body: { reason } }),
+    refund: (id: string, body: CreateRefund) =>
+      apiRequest<InvoiceDto>(`/invoices/${id}/refund`, { method: 'POST', body }),
+    reprint: (id: string) =>
+      apiRequest<InvoiceDto>(`/invoices/${id}/reprint`, { method: 'POST' }),
+    cashDrawer: (date: string) =>
+      apiRequest<CashDrawerReportDto>(`/reports/cash-drawer?date=${encodeURIComponent(date)}`),
+  },
+  auditLogs: {
+    list: (params: { entityType?: string; action?: string; limit?: number } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.entityType) qs.set('entityType', params.entityType);
+      if (params.action) qs.set('action', params.action);
+      if (params.limit) qs.set('limit', String(params.limit));
+      const q = qs.toString();
+      return apiRequest<AuditLogDto[]>(`/audit-logs${q ? `?${q}` : ''}`);
+    },
+  },
+};

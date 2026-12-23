@@ -193,7 +193,7 @@ describe('Phase 0 API app', () => {
       expect(res.body).not.toContain('sensitive db password leak');
       expect(res.body).not.toContain('stack');
       expect(res.json()).toEqual({
-        code: 'INTERNAL_SERVER_ERROR',
+        code: 'INTERNAL_ERROR',
         message: 'Internal server error',
         requestId: res.headers['x-request-id'],
       });

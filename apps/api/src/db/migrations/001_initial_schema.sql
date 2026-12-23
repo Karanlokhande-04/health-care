@@ -142,15 +142,21 @@ CREATE TRIGGER trg_users_updated_at
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 CREATE TABLE sessions (
-  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  token_hash   TEXT UNIQUE NOT NULL,
-  user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  ip_address   INET,
-  user_agent   TEXT,
-  expires_at   TIMESTAMPTZ NOT NULL,
-  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  revoked_at   TIMESTAMPTZ,
-  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  token_hash      TEXT UNIQUE NOT NULL,
+  csrf_token_hash TEXT NOT NULL,
+  user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ip_address      INET,
+  user_agent      TEXT,
+  expires_at      TIMESTAMPTZ NOT NULL,
+  last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  revoked_at      TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE sequences (
+  key        TEXT PRIMARY KEY,
+  last_value BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE INDEX idx_sessions_user_active ON sessions (user_id) WHERE revoked_at IS NULL;
@@ -169,7 +175,7 @@ CREATE TABLE patients (
   dob                  DATE,
   approx_age_years     INT CHECK (approx_age_years >= 0 AND approx_age_years <= 150),
   dob_is_estimated     BOOLEAN NOT NULL DEFAULT FALSE,
-  sex                  TEXT NOT NULL CHECK (sex IN ('M', 'F', 'O', 'U')),
+  sex                  TEXT NOT NULL CHECK (sex IN ('MALE', 'FEMALE', 'OTHER', 'UNKNOWN')),
   blood_group          TEXT CHECK (
     blood_group IN ('A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'UNKNOWN')
   ),
@@ -400,19 +406,19 @@ CREATE TRIGGER trg_prescriptions_protect_signed
   FOR EACH ROW EXECUTE FUNCTION protect_signed_prescription();
 
 CREATE TABLE prescription_items (
-  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  prescription_id UUID NOT NULL REFERENCES prescriptions(id) ON DELETE CASCADE,
-  medicine_name   TEXT NOT NULL,
-  generic_name    TEXT,
-  strength        TEXT,
-  dosage_form     TEXT,
-  frequency       TEXT,
-  timing          TEXT,
-  duration_days   INT CHECK (duration_days > 0),
-  quantity        INT CHECK (quantity > 0),
-  instructions    TEXT,
-  sort_order      INT NOT NULL DEFAULT 0,
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  prescription_id  UUID NOT NULL REFERENCES prescriptions(id) ON DELETE CASCADE,
+  medicine_name    TEXT NOT NULL,
+  dosage           TEXT NOT NULL,
+  timing_morning   BOOLEAN NOT NULL DEFAULT FALSE,
+  timing_afternoon BOOLEAN NOT NULL DEFAULT FALSE,
+  timing_night     BOOLEAN NOT NULL DEFAULT FALSE,
+  food_timing      TEXT NOT NULL DEFAULT 'AFTER_FOOD'
+                   CHECK (food_timing IN ('BEFORE_FOOD', 'AFTER_FOOD', 'ANYTIME')),
+  duration_days    INT NOT NULL CHECK (duration_days BETWEEN 1 AND 365),
+  instructions     TEXT,
+  sort_order       INT NOT NULL DEFAULT 0,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_prescription_items_rx
@@ -465,6 +471,7 @@ CREATE TABLE invoices (
   receipt_number  TEXT UNIQUE NOT NULL,
   patient_id      UUID NOT NULL REFERENCES patients(id),
   appointment_id  UUID REFERENCES appointments(id),
+  line_items      JSONB NOT NULL DEFAULT '[]'::jsonb,
   subtotal_inr    NUMERIC(12, 2) NOT NULL CHECK (subtotal_inr >= 0),
   discount_inr    NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (discount_inr >= 0),
   discount_reason TEXT,
