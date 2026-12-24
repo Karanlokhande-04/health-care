@@ -57,7 +57,7 @@ export function App() {
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/status" element={<StatusRoute />} />
-            <Route path="/board" element={<ProtectedRoute bare><TokenBoardPage /></ProtectedRoute>} />
+            <Route path="/board" element={<TokenBoardPage />} />
             <Route path="/queue" element={<ProtectedRoute><QueuePage /></ProtectedRoute>} />
             <Route path="/patients" element={<ProtectedRoute><PatientsPage /></ProtectedRoute>} />
             <Route path="/doctor" element={<ProtectedRoute><DoctorPage /></ProtectedRoute>} />

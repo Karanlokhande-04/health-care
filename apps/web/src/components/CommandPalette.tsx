@@ -32,6 +32,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const { user } = useAuth();
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const searchSeqRef = useRef(0);
   const [query, setQuery] = useState('');
   const [patients, setPatients] = useState<PatientDto[]>([]);
   const [searching, setSearching] = useState(false);
@@ -51,6 +53,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   useEffect(() => {
     if (!open || !user) return;
     const q = query.trim();
+    const seq = ++searchSeqRef.current;
     if (q.length < 2) {
       setPatients([]);
       setSearching(false);
@@ -60,9 +63,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const timer = setTimeout(() => {
       void opdApi.patients
         .search(q)
-        .then((hits) => setPatients(hits.slice(0, 6)))
-        .catch(() => setPatients([]))
-        .finally(() => setSearching(false));
+        .then((hits) => {
+          if (searchSeqRef.current === seq) setPatients(hits.slice(0, 6));
+        })
+        .catch(() => {
+          if (searchSeqRef.current === seq) setPatients([]);
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) setSearching(false);
+        });
     }, 180);
     return () => clearTimeout(timer);
   }, [open, query, user]);
@@ -181,6 +190,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     setActiveIndex(0);
   }, [items.length, query]);
 
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open]);
+
   if (!open) return null;
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -233,7 +247,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           </button>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto p-2">
+        <div className="max-h-[55vh] overflow-y-auto p-2" role="listbox" aria-label="Command results">
           {searching && (
             <p className="px-3 py-2 text-xs text-[#58635f]">Searching patient registry…</p>
           )}
@@ -254,7 +268,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                     </p>
                   )}
                   <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
                     type="button"
+                    role="option"
+                    aria-selected={active}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={item.onSelect}
                     className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${

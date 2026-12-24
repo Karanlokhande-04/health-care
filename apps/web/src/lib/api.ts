@@ -23,6 +23,7 @@ import type {
   Role,
   SaveEncounterDraft,
   StaffDto,
+  TokenBoardDto,
   UpdateHospitalSettings,
   UpdatePatient,
   VitalsDto,
@@ -235,6 +236,10 @@ export function fetchReady(timeoutMs = 5000): Promise<ReadyResponse> {
 
 export function fetchMeta(timeoutMs = 5000): Promise<MetaResponse> {
   return apiRequest<MetaResponse>('/meta', { timeoutMs });
+}
+
+export function fetchTokenBoard(timeoutMs = 5000): Promise<TokenBoardDto> {
+  return apiRequest<TokenBoardDto>('/board', { timeoutMs });
 }
 
 export function createIdempotencyKey(prefix = 'op'): string {

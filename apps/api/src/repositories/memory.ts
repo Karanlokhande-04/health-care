@@ -3,6 +3,7 @@ import {
   evaluateCriticalVitals,
   formatReceiptNumber,
   formatUhid,
+  maskTokenBoardLabel,
   type AppointmentDto,
   type AuditLogDto,
   type BumpPriority,
@@ -31,6 +32,7 @@ import {
   type Role,
   type SaveEncounterDraft,
   type StaffDto,
+  type TokenBoardDto,
   type UpdateHospitalSettings,
   type UpdatePatient,
   type VitalsDto,
@@ -496,6 +498,43 @@ export class MemoryOpdRepository implements OpdRepository {
       if ((a.priorityReason !== null) !== (b.priorityReason !== null)) return a.priorityReason ? -1 : 1;
       return (a.tokenNumber ?? 9999) - (b.tokenNumber ?? 9999);
     });
+  }
+
+  async getTokenBoard(queueDate: string): Promise<TokenBoardDto> {
+    const active = [...this.appointments.values()]
+      .filter(
+        (a) =>
+          a.queueDate === queueDate &&
+          a.tokenNumber !== null &&
+          (a.queueStatus === 'WAITING' ||
+            a.queueStatus === 'CALLED' ||
+            a.queueStatus === 'IN_CONSULT' ||
+            a.queueStatus === 'HOLD')
+      )
+      .sort((a, b) => {
+        if ((a.priorityReason !== null) !== (b.priorityReason !== null)) return a.priorityReason ? -1 : 1;
+        return (a.tokenNumber ?? 9999) - (b.tokenNumber ?? 9999);
+      });
+    const toEntry = (a: AppointmentDto): TokenBoardDto['nowServing'][number] => ({
+      tokenNumber: a.tokenNumber!,
+      doctorName: a.doctorName,
+      queueStatus: a.queueStatus as TokenBoardDto['nowServing'][number]['queueStatus'],
+      isPriority: a.priorityReason !== null,
+      maskedLabel: maskTokenBoardLabel(a.patientName, a.patientUhid),
+    });
+    const waiting = active.filter((a) => a.queueStatus === 'WAITING');
+    return {
+      hospitalName: this.settings.name,
+      erHotline: this.settings.erHotline,
+      queueDate,
+      generatedAt: new Date().toISOString(),
+      nowServing: active
+        .filter((a) => a.queueStatus === 'CALLED' || a.queueStatus === 'IN_CONSULT')
+        .map(toEntry),
+      upNext: waiting.slice(0, 10).map(toEntry),
+      upNextTotal: waiting.length,
+      onHold: active.filter((a) => a.queueStatus === 'HOLD').map(toEntry),
+    };
   }
 
   async getAppointmentById(id: string): Promise<AppointmentDto | null> {

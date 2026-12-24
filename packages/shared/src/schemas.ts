@@ -652,3 +652,26 @@ export interface AuditLogDto {
   requestId: string | null;
   createdAt: string;
 }
+
+/**
+ * Strictly non-PHI waiting-room TV token board payload.
+ * Never add patientId, fullName, uhid, phone, dob, age, sex, allergies, vitals, or notes.
+ */
+export interface TokenBoardEntryDto {
+  tokenNumber: number;
+  doctorName: string;
+  queueStatus: Extract<(typeof QUEUE_STATUSES)[number], 'WAITING' | 'CALLED' | 'IN_CONSULT' | 'HOLD'>;
+  isPriority: boolean;
+  maskedLabel: string;
+}
+
+export interface TokenBoardDto {
+  hospitalName: string;
+  erHotline: string;
+  queueDate: string;
+  generatedAt: string;
+  nowServing: TokenBoardEntryDto[];
+  upNext: TokenBoardEntryDto[];
+  upNextTotal: number;
+  onHold: TokenBoardEntryDto[];
+}

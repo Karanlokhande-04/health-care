@@ -4,6 +4,7 @@ import {
   evaluateCriticalVitals,
   formatReceiptNumber,
   formatUhid,
+  maskTokenBoardLabel,
   normalizeIndianPhone,
   type AppointmentDto,
   type AuditLogDto,
@@ -30,6 +31,7 @@ import {
   type Role,
   type SaveEncounterDraft,
   type StaffDto,
+  type TokenBoardDto,
   type UpdateHospitalSettings,
   type UpdatePatient,
   type VitalsDto,
@@ -791,6 +793,43 @@ export class PostgresOpdRepository implements OpdRepository {
       params
     );
     return res.rows.map((r) => this.mapAppointment(r));
+  }
+
+  async getTokenBoard(queueDate: string): Promise<TokenBoardDto> {
+    const [settingsRes, rowsRes] = await Promise.all([
+      this.pool.query('SELECT name, er_hotline FROM hospital_settings WHERE id = TRUE'),
+      this.pool.query(
+        `SELECT a.token_number, a.queue_status, (a.priority_reason IS NOT NULL) AS is_priority,
+                u.full_name AS doctor_name, p.full_name AS patient_name, p.uhid AS patient_uhid
+           FROM appointments a
+           JOIN patients p ON p.id = a.patient_id
+           JOIN users u ON u.id = a.doctor_id
+          WHERE a.queue_date = $1::date
+            AND a.token_number IS NOT NULL
+            AND a.queue_status IN ('WAITING', 'CALLED', 'IN_CONSULT', 'HOLD')
+          ORDER BY (a.priority_reason IS NOT NULL) DESC, a.token_number ASC`,
+        [queueDate]
+      ),
+    ]);
+    const toEntry = (r: Record<string, unknown>): TokenBoardDto['nowServing'][number] => ({
+      tokenNumber: Number(r.token_number),
+      doctorName: String(r.doctor_name),
+      queueStatus: String(r.queue_status) as TokenBoardDto['nowServing'][number]['queueStatus'],
+      isPriority: Boolean(r.is_priority),
+      maskedLabel: maskTokenBoardLabel(String(r.patient_name), String(r.patient_uhid)),
+    });
+    const all = rowsRes.rows.map((r) => toEntry(r));
+    const waiting = all.filter((e) => e.queueStatus === 'WAITING');
+    return {
+      hospitalName: String(settingsRes.rows[0]?.name ?? 'VitalCare Hospital'),
+      erHotline: String(settingsRes.rows[0]?.er_hotline ?? '108'),
+      queueDate,
+      generatedAt: new Date().toISOString(),
+      nowServing: all.filter((e) => e.queueStatus === 'CALLED' || e.queueStatus === 'IN_CONSULT'),
+      upNext: waiting.slice(0, 10),
+      upNextTotal: waiting.length,
+      onHold: all.filter((e) => e.queueStatus === 'HOLD'),
+    };
   }
 
   async getAppointmentById(id: string): Promise<AppointmentDto | null> {

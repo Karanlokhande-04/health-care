@@ -23,6 +23,7 @@ import type {
   Role,
   SaveEncounterDraft,
   StaffDto,
+  TokenBoardDto,
   UpdateHospitalSettings,
   UpdatePatient,
   VitalsDto,
@@ -121,6 +122,7 @@ export interface OpdRepository {
 
   // Appointments & Queue
   listAppointments(filter: { queueDate?: string; doctorId?: string; status?: QueueStatus; patientId?: string }): Promise<AppointmentDto[]>;
+  getTokenBoard(queueDate: string): Promise<TokenBoardDto>;
   getAppointmentById(id: string): Promise<AppointmentDto | null>;
   createAppointment(
     input: CreateAppointment & { idempotencyKey?: string },

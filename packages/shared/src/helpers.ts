@@ -171,6 +171,13 @@ export function evaluateCriticalVitals(vitals: CriticalVitalsInput): string[] {
   return warnings;
 }
 
+export function maskTokenBoardLabel(fullName: string, uhid: string): string {
+  const initial = fullName.trim().charAt(0).toUpperCase() || '?';
+  const tail = uhid.split('-').pop()?.replace(/[^A-Za-z0-9]/g, '') ?? '';
+  const suffix = tail ? tail.slice(-4).padStart(Math.min(4, Math.max(tail.length, 4)), '0') : '0000';
+  return `${initial}. ••••${suffix}`;
+}
+
 export function buildWhatsAppLink(
   phone: string,
   message: string,

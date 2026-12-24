@@ -15,6 +15,7 @@ import {
   formatReceiptNumber,
   formatUhid,
   maskPhoneLast4,
+  maskTokenBoardLabel,
   normalizeIndianPhone,
 } from './helpers.js';
 import {
@@ -94,6 +95,12 @@ describe('phone helpers', () => {
   it('masks all digits except the last 4', () => {
     expect(maskPhoneLast4('+919876543210')).toBe('••••••3210');
     expect(maskPhoneLast4('98765 43210')).toBe('••••••3210');
+  });
+
+  it('masks waiting-room TV token board labels without exposing name or full UHID', () => {
+    expect(maskTokenBoardLabel('Ramesh Sharma', 'VC-000123')).toBe('R. ••••0123');
+    expect(maskTokenBoardLabel('Unknown', 'UNK-2026-007')).toBe('U. ••••0007');
+    expect(maskTokenBoardLabel('', '')).toBe('?. ••••0000');
   });
 });
 

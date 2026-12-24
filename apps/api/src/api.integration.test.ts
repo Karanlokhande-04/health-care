@@ -429,4 +429,64 @@ describe('VitalCare OPD v2 API Integration Suite', () => {
     expect(actions).toContain('STAFF_DEACTIVATE');
     expect(actions).toContain('RECEIPT_REPRINT');
   });
+
+  it('serves strictly zero-PHI waiting-room TV board at GET /api/v1/board without auth', async () => {
+    const pRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/patients',
+      headers: { cookie: receptionSession.cookieHeader, 'x-csrf-token': receptionSession.csrfToken },
+      payload: {
+        fullName: 'Secret Patient Name',
+        phone: '9876501234',
+        approxAgeYears: 42,
+        sex: 'FEMALE',
+        allergyState: 'ALLERGIC',
+        allergies: ['Penicillin'],
+        consentRecorded: true,
+      },
+    });
+    expect(pRes.statusCode).toBe(201);
+    const patient = pRes.json().patient;
+
+    const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const slotUtc = new Date(`${todayIst}T10:00:00+05:30`).toISOString();
+    const aptRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/appointments',
+      headers: {
+        cookie: receptionSession.cookieHeader,
+        'x-csrf-token': receptionSession.csrfToken,
+        'idempotency-key': 'board-test-apt-1',
+      },
+      payload: {
+        patientId: patient.id,
+        doctorId,
+        scheduledAt: slotUtc,
+        durationMinutes: 15,
+        visitSource: 'WALK_IN',
+        notes: 'PRIVATE CLINICAL NOTE',
+      },
+    });
+    expect(aptRes.statusCode).toBe(201);
+
+    // Call /api/v1/board WITHOUT cookies or CSRF
+    const boardRes = await app.inject({ method: 'GET', url: '/api/v1/board' });
+    expect(boardRes.statusCode).toBe(200);
+    expect(boardRes.headers['cache-control']).toBe('no-store');
+    const raw = boardRes.body;
+    expect(raw).not.toContain('Secret Patient Name');
+    expect(raw).not.toContain('9876501234');
+    expect(raw).not.toContain('Penicillin');
+    expect(raw).not.toContain('PRIVATE CLINICAL NOTE');
+    expect(raw).not.toContain(patient.id);
+    expect(raw).not.toContain(patient.uhid);
+
+    const board = boardRes.json<{
+      upNext: Array<{ tokenNumber: number; maskedLabel: string; queueStatus: string }>;
+      upNextTotal: number;
+    }>();
+    expect(board.upNextTotal).toBe(1);
+    expect(board.upNext[0]?.tokenNumber).toBe(1);
+    expect(board.upNext[0]?.maskedLabel).toMatch(/^S\. ••••\w{4}$/);
+  });
 });

@@ -300,6 +300,26 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     };
   });
 
+  // Public waiting-room TV board endpoint: strictly TODAY (IST) and strictly ZERO PHI.
+  app.get('/api/v1/board', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    reply.header('Pragma', 'no-cache');
+    const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    if (!repo) {
+      return {
+        hospitalName: env.HOSPITAL_NAME,
+        erHotline: env.EMERGENCY_HOTLINE,
+        queueDate: todayIst,
+        generatedAt: new Date().toISOString(),
+        nowServing: [],
+        upNext: [],
+        upNextTotal: 0,
+        onHold: [],
+      };
+    }
+    return repo.getTokenBoard(todayIst);
+  });
+
   if (!repo) {
     return app;
   }
