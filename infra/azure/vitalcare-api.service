@@ -1,0 +1,52 @@
+[Unit]
+Description=VitalCare OPD v2 API Server
+Documentation=file:///opt/vitalcare/infra/RUNBOOK.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=vitalcare
+Group=vitalcare
+WorkingDirectory=/opt/vitalcare/apps/api
+EnvironmentFile=/etc/vitalcare/api.env
+ExecStart=/usr/bin/node --max-old-space-size=192 /opt/vitalcare/apps/api/dist/server.js
+
+# Process lifecycle & restart policy
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+# Strict memory guardrails for Azure B1s (1 GB total RAM)
+MemoryAccounting=true
+MemoryHigh=280M
+MemoryMax=384M
+CPUAccounting=true
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/log/vitalcare
+UMask=0027
+
+# Logging via journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vitalcare-api
+
+[Install]
+WantedBy=multi-user.target

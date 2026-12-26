@@ -1,0 +1,43 @@
+# VitalCare OPD v2 — Cloudflare Zero Trust Tunnel Ingress Configuration
+# Copy to /etc/cloudflared/config.yml (chmod 600) on the Azure B1s VM.
+#
+# Architecture guarantee:
+#   - 0 public inbound ports open in UFW and Azure NSG.
+#   - Only outbound TLS from cloudflared to Cloudflare Edge is required.
+#   - NEVER expose PostgreSQL (127.0.0.1:5432) through this tunnel.
+#
+# DNS setup (in Cloudflare Zero Trust / DNS):
+#   CNAME api.yourhospital.in  -> <TUNNEL_UUID>.cfargotunnel.com (Proxied)
+#   CNAME ssh.yourhospital.in  -> <TUNNEL_UUID>.cfargotunnel.com (Proxied)
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+
+# Keep memory overhead minimal on 1 GB RAM B1s
+metrics: 127.0.0.1:20241
+loglevel: info
+
+ingress:
+  # Public OPD API endpoint (served to Cloudflare Pages frontend over HTTPS)
+  - hostname: api.yourhospital.in
+    service: http://127.0.0.1:4000
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+      keepAliveConnections: 16
+      keepAliveTimeout: 60s
+
+  # Admin SSH access — MUST be protected by a Cloudflare Access Application:
+  #   Policy: Include -> Emails -> [it-admin@yourhospital.in, owner@yourhospital.in]
+  #   Auth:   One-Time PIN (Email OTP) — NO public SSH port 22 open!
+  #   TTL:    1h session duration
+  # Client usage: cloudflared access ssh --hostname ssh.yourhospital.in
+  - hostname: ssh.yourhospital.in
+    service: ssh://127.0.0.1:22
+
+  # Optional dedicated admin UI/ops hostname (also gate behind Cloudflare Access Email OTP):
+  # - hostname: admin.yourhospital.in
+  #   service: http://127.0.0.1:4000
+
+  # Required catch-all: reject all unknown hostnames / paths
+  - service: http_status:404
