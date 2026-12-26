@@ -85,16 +85,19 @@ export function QueuePage() {
   const [showDelay, setShowDelay] = useState(false);
   const [delayMinutes, setDelayMinutes] = useState('30');
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (background = false) => {
+    if (!background) setLoading(true);
     try {
       const [docs, apts, hosp] = await Promise.all([
         opdApi.staff.doctors(),
-        opdApi.appointments.list({
-          date,
-          ...(doctorFilter ? { doctorId: doctorFilter } : {}),
-          ...(statusFilter ? { status: statusFilter as QueueStatus } : {}),
-        }),
+        opdApi.appointments.list(
+          {
+            date,
+            ...(doctorFilter ? { doctorId: doctorFilter } : {}),
+            ...(statusFilter ? { status: statusFilter as QueueStatus } : {}),
+          },
+          { background },
+        ),
         opdApi.settings.get().catch(() => null),
       ]);
       setDoctors(docs);
@@ -104,7 +107,7 @@ export function QueuePage() {
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof ApiError ? err.message : 'Failed to load queue' });
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, [date, doctorFilter, statusFilter]);
 
@@ -112,10 +115,10 @@ export function QueuePage() {
     void loadData();
   }, [loadData]);
 
-  // Subtle 30s live sync for shared reception desk
+  // Subtle 30s live sync for shared reception desk (marked background so it does NOT bypass server idle lock)
   useEffect(() => {
     if (!autoRefresh || date !== todayIstIso()) return;
-    const id = setInterval(() => void loadData(), 30_000);
+    const id = setInterval(() => void loadData(true), 30_000);
     return () => clearInterval(id);
   }, [autoRefresh, date, loadData]);
 

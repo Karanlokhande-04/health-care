@@ -189,7 +189,12 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
       } catch {
         payload = null;
       }
-      if (response.status === 401 && !path.includes('/auth/login') && onUnauthorizedHandler) {
+      if (
+        response.status === 401 &&
+        !path.includes('/auth/login') &&
+        !path.includes('/auth/change-password') &&
+        onUnauthorizedHandler
+      ) {
         onUnauthorizedHandler();
       }
       throw new ApiError(
@@ -295,13 +300,15 @@ export const opdApi = {
       apiRequest<PatientDto>(`/patients/${id}`, { method: 'PATCH', body }),
   },
   appointments: {
-    list: (params: { date?: string; doctorId?: string; status?: QueueStatus } = {}) => {
+    list: (params: { date?: string; doctorId?: string; status?: QueueStatus } = {}, opts?: { background?: boolean }) => {
       const qs = new URLSearchParams();
       if (params.date) qs.set('date', params.date);
       if (params.doctorId) qs.set('doctorId', params.doctorId);
       if (params.status) qs.set('status', params.status);
       const q = qs.toString();
-      return apiRequest<AppointmentDto[]>(`/appointments${q ? `?${q}` : ''}`);
+      return apiRequest<AppointmentDto[]>(`/appointments${q ? `?${q}` : ''}`, {
+        ...(opts?.background ? { headers: { 'X-Background-Poll': '1' } } : {}),
+      });
     },
     detail: (id: string) =>
       apiRequest<{ appointment: AppointmentDto; vitals: VitalsDto[]; encounter: EncounterDto | null }>(`/appointments/${id}`),

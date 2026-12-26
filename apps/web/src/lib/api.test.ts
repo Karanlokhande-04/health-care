@@ -135,4 +135,26 @@ describe('apiRequest', () => {
     expect(headers.get('Content-Type')).toBe('application/json');
     expect(headers.get('Accept')).toBe('application/json');
   });
+
+  it('does not trigger unauthorized logout handler on 401 from /auth/change-password', async () => {
+    const { setUnauthorizedHandler } = await import('./api');
+    const onUnauthorized = vi.fn();
+    setUnauthorizedHandler(onUnauthorized);
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: 'INVALID_CREDENTIALS', message: 'Current password is incorrect' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    globalThis.fetch = mockFetch;
+
+    try {
+      await expect(
+        apiRequest('/auth/change-password', { method: 'POST', body: { currentPassword: 'bad', newPassword: 'goodpassword1' } }),
+      ).rejects.toMatchObject({ status: 401, code: 'INVALID_CREDENTIALS' });
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    } finally {
+      setUnauthorizedHandler(null);
+    }
+  });
 });

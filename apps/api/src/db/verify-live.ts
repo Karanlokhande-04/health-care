@@ -137,6 +137,15 @@ async function main() {
   assert(auditBlocked, 'audit_logs DELETE trigger did not block delete');
   console.log('✓ Invoices no-delete & append-only audit_logs triggers verified on live PG');
 
+  // 7. Public zero-PHI TV token board query on live PG16
+  const boardRes = await app.inject({ method: 'GET', url: '/api/v1/board' });
+  assert(boardRes.statusCode === 200, `GET /api/v1/board failed: ${boardRes.body}`);
+  assert(boardRes.headers['cache-control'] === 'no-store', 'Board must set Cache-Control: no-store');
+  assert(!boardRes.body.includes('Verify Patient'), 'Board leaked patient full name');
+  assert(!boardRes.body.includes('9876543210'), 'Board leaked patient phone');
+  assert(!boardRes.body.includes('Penicillin'), 'Board leaked patient allergy');
+  console.log('✓ Public zero-PHI GET /api/v1/board verified on live PG16');
+
   console.log('\nALL LIVE POSTGRESQL 16 CHECKS PASSED.');
   await app.close();
 }

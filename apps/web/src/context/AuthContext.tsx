@@ -46,25 +46,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null);
   }, [refreshSession]);
 
-  // Client-side idle auto-lock mirroring server idle timeout
+  // Client-side idle auto-lock synced across tabs via BroadcastChannel (zero PHI: numeric timestamp only)
   useEffect(() => {
     if (!user) return;
+    const timeoutMs = idleMinutes * 60_000;
+    let lastActivityAt = Date.now();
     let timer: ReturnType<typeof setTimeout>;
-    const reset = () => {
+    let lastBroadcastAt = 0;
+    const channel =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('vitalcare-auth-sync') : null;
+
+    const scheduleCheck = () => {
       clearTimeout(timer);
+      const remaining = Math.max(1000, timeoutMs - (Date.now() - lastActivityAt));
       timer = setTimeout(() => {
+        if (Date.now() - lastActivityAt < timeoutMs) {
+          scheduleCheck();
+          return;
+        }
+        channel?.postMessage({ type: 'logout', reason: `Locked after ${idleMinutes} minutes of inactivity.` });
         void opdApi.auth.logout().catch(() => {});
         setUser(null);
         setCsrfToken(null);
         setSessionExpiredMsg(`Locked after ${idleMinutes} minutes of inactivity.`);
-      }, idleMinutes * 60_000);
+      }, remaining);
     };
+
+    const recordActivity = () => {
+      const now = Date.now();
+      lastActivityAt = now;
+      scheduleCheck();
+      if (channel && now - lastBroadcastAt > 10_000) {
+        lastBroadcastAt = now;
+        channel.postMessage({ type: 'activity', ts: now });
+      }
+    };
+
+    if (channel) {
+      channel.onmessage = (event: MessageEvent<{ type?: string; ts?: number; reason?: string }>) => {
+        const msg = event.data;
+        if (msg?.type === 'activity' && typeof msg.ts === 'number' && msg.ts > lastActivityAt) {
+          lastActivityAt = msg.ts;
+          scheduleCheck();
+        } else if (msg?.type === 'logout') {
+          clearTimeout(timer);
+          setUser(null);
+          setCsrfToken(null);
+          if (msg.reason) setSessionExpiredMsg(msg.reason);
+        }
+      };
+    }
+
     const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
-    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
-    reset();
+    events.forEach((e) => window.addEventListener(e, recordActivity, { passive: true }));
+    scheduleCheck();
     return () => {
       clearTimeout(timer);
-      events.forEach((e) => window.removeEventListener(e, reset));
+      events.forEach((e) => window.removeEventListener(e, recordActivity));
+      channel?.close();
     };
   }, [user, idleMinutes]);
 
@@ -80,6 +119,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await opdApi.auth.logout();
     } finally {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel('vitalcare-auth-sync');
+        ch.postMessage({ type: 'logout' });
+        ch.close();
+      }
       setUser(null);
       setCsrfToken(null);
     }

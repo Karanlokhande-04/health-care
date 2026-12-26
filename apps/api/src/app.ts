@@ -208,7 +208,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'X-Request-Id', 'X-CSRF-Token', 'Idempotency-Key'],
+    allowedHeaders: ['Content-Type', 'X-Request-Id', 'X-CSRF-Token', 'Idempotency-Key', 'X-Background-Poll'],
     exposedHeaders: ['X-Request-Id', 'X-Idempotent-Replay'],
   });
 
@@ -324,10 +324,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return app;
   }
 
-  // --- In-memory Login Rate Limiter (20 req / 15 min per IP+email, bounded for 1 GB B1s) ---
+  // --- In-memory Rate Limiters (bounded for 1 GB B1s) ---
   const loginBuckets = new Map<string, RateBucket>();
   const MAX_RATE_BUCKETS = 10_000;
-  function checkLoginRateLimit(key: string): boolean {
+  function checkRateLimit(key: string, maxRequests: number, windowMs = 15 * 60_000): boolean {
     const now = Date.now();
     if (loginBuckets.size > 1000) {
       for (const [k, v] of loginBuckets) {
@@ -339,13 +339,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     }
     const bucket = loginBuckets.get(key);
     if (!bucket || now > bucket.resetAt) {
-      loginBuckets.set(key, { count: 1, resetAt: now + 15 * 60_000 });
+      loginBuckets.set(key, { count: 1, resetAt: now + windowMs });
       return true;
     }
-    if (bucket.count >= 20) return false;
+    if (bucket.count >= maxRequests) return false;
     bucket.count += 1;
     return true;
   }
+
+  // Precomputed dummy scrypt hash so unknown-email logins spend comparable CPU time (anti-enumeration).
+  const dummyPasswordHash = await hashPassword(crypto.randomBytes(24).toString('hex'));
 
   // --- Auth & RBAC Helpers ---
   async function authenticate(req: FastifyRequest, reply: FastifyReply): Promise<boolean> {
@@ -388,7 +391,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         return false;
       }
     }
-    await repo!.touchSession(found.session.id);
+    const isBackgroundPoll = req.headers['x-background-poll'] === '1';
+    if (!isBackgroundPoll) {
+      await repo!.touchSession(found.session.id);
+    }
     req.authUser = found.user;
     req.authSession = found.session;
     return true;
@@ -423,22 +429,38 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     return true;
   }
 
+  // Resolve real client IP behind Cloudflare Tunnel (loopback peer only; ignores spoofed headers off-loopback).
+  function getClientIp(req: FastifyRequest): string {
+    const peer = req.socket.remoteAddress ?? '';
+    const isLoopbackPeer = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+    if (isLoopbackPeer) {
+      const cfIp = req.headers['cf-connecting-ip'];
+      if (typeof cfIp === 'string' && cfIp.trim().length > 0 && cfIp.trim().length <= 45) {
+        return cfIp.trim();
+      }
+    }
+    return req.ip || 'unknown';
+  }
+
   // --- Auth Routes ---
   app.post('/api/v1/auth/login', async (req, reply) => {
     const body = parseBody(LoginSchema, req.body, reply, req.id);
     if (!body) return;
 
-    const clientIp = req.ip || 'unknown';
-    const rateKey = `${clientIp}:${body.email.toLowerCase()}`;
-    if (!checkLoginRateLimit(rateKey)) {
+    const clientIp = getClientIp(req);
+    const ipRateKey = `login-ip:${clientIp}`;
+    const rateKey = `login:${clientIp}:${body.email.toLowerCase()}`;
+    if (!checkRateLimit(ipRateKey, 60) || !checkRateLimit(rateKey, 20)) {
       return sendError(reply, 429, ERROR_CODES.RATE_LIMITED, 'Too many login attempts. Try again in 15 minutes.', req.id);
     }
 
     const user = await repo.findUserByEmail(body.email);
     if (!user) {
+      await verifyPassword(body.password, dummyPasswordHash);
       return sendError(reply, 401, ERROR_CODES.INVALID_CREDENTIALS, 'Invalid email or password', req.id);
     }
     if (!user.isActive) {
+      await verifyPassword(body.password, dummyPasswordHash);
       return sendError(reply, 403, ERROR_CODES.ACCOUNT_DEACTIVATED, 'Account has been deactivated by admin', req.id);
     }
     const pwdOk = await verifyPassword(body.password, user.passwordHash);
@@ -470,7 +492,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       tokenHash: sha256Hex(rawSessionToken),
       csrfTokenHash: sha256Hex(rawCsrfToken),
       userId: user.id,
-      ipAddress: req.ip || null,
+      ipAddress: clientIp === 'unknown' ? null : clientIp,
       userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 200) : null,
       expiresAt,
     });
@@ -524,9 +546,24 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     idleTimeoutMinutes: env.SESSION_IDLE_MINUTES,
   }));
 
-  app.post('/api/v1/auth/mfa/setup', { preHandler: anyStaff }, async (req) => {
+  app.post('/api/v1/auth/mfa/setup', { preHandler: anyStaff }, async (req, reply) => {
+    if (req.authUser!.mfaEnabled) {
+      return sendError(
+        reply,
+        409,
+        ERROR_CODES.CONFLICT,
+        'TOTP MFA is already enabled on this account. Contact admin to reset MFA.',
+        req.id
+      );
+    }
     const secret = generateTotpSecret();
     await repo.saveUserMfaSecret(req.authUser!.id, encryptSecret(secret, env.SESSION_SECRET), false);
+    await repo.writeAuditLog({
+      ...actorFrom(req),
+      action: 'AUTH_MFA_SETUP_INITIATED',
+      entityType: 'user',
+      entityId: req.authUser!.id,
+    });
     return {
       secret,
       otpauthUri: buildTotpUri(secret, req.authUser!.email, env.HOSPITAL_NAME),
@@ -534,8 +571,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   app.post('/api/v1/auth/mfa/enable', { preHandler: anyStaff }, async (req, reply) => {
+    if (!checkRateLimit(`mfa-enable:${req.authUser!.id}`, 10)) {
+      return sendError(reply, 429, ERROR_CODES.RATE_LIMITED, 'Too many MFA verification attempts. Try again in 15 minutes.', req.id);
+    }
     const body = parseBody(EnableMfaSchema, req.body, reply, req.id);
     if (!body) return;
+    if (req.authUser!.mfaEnabled) {
+      return sendError(reply, 409, ERROR_CODES.CONFLICT, 'TOTP MFA is already enabled on this account', req.id);
+    }
     if (!req.authUser!.mfaSecretEncrypted) {
       return sendError(reply, 400, ERROR_CODES.BAD_REQUEST, 'Run MFA setup first', req.id);
     }

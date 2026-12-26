@@ -6,8 +6,16 @@ import { PostgresOpdRepository } from '../repositories/postgres.js';
 
 async function main() {
   const env = loadEnv();
+  const rawSeedPass = process.env.SEED_DEFAULT_PASSWORD?.trim();
+  if (env.NODE_ENV === 'production') {
+    if (process.env.ALLOW_PROD_SEED !== '1' || !rawSeedPass || rawSeedPass.length < 12) {
+      throw new Error(
+        'Refusing to run seed in production without ALLOW_PROD_SEED=1 and SEED_DEFAULT_PASSWORD (12+ chars).'
+      );
+    }
+  }
   const repo = new PostgresOpdRepository(getPool(env));
-  const defaultPass = process.env.SEED_DEFAULT_PASSWORD || 'VitalCare@2026';
+  const defaultPass = rawSeedPass || 'VitalCare@2026';
   const passHash = await hashPassword(defaultPass);
   const sysActor = { actorUserId: null, ipAddress: '127.0.0.1', userAgent: 'seed-cli', requestId: 'seed' };
 

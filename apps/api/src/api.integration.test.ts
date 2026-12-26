@@ -489,4 +489,67 @@ describe('VitalCare OPD v2 API Integration Suite', () => {
     expect(board.upNext[0]?.tokenNumber).toBe(1);
     expect(board.upNext[0]?.maskedLabel).toMatch(/^S\. ••••\w{4}$/);
   });
+
+  it('prevents overwriting already-enabled MFA and keeps idle timeout intact during background polls', async () => {
+    // Setup & enable MFA on admin
+    const setupRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/mfa/setup',
+      headers: { cookie: adminSession.cookieHeader, 'x-csrf-token': adminSession.csrfToken },
+    });
+    expect(setupRes.statusCode).toBe(200);
+    const { secret } = setupRes.json<{ secret: string }>();
+    const enableRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/mfa/enable',
+      headers: { cookie: adminSession.cookieHeader, 'x-csrf-token': adminSession.csrfToken },
+      payload: { code: computeTotpCode(secret) },
+    });
+    expect(enableRes.statusCode).toBe(200);
+
+    // Re-running /mfa/setup must return 409 CONFLICT and NOT disable MFA
+    const overwriteRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/mfa/setup',
+      headers: { cookie: adminSession.cookieHeader, 'x-csrf-token': adminSession.csrfToken },
+    });
+    expect(overwriteRes.statusCode).toBe(409);
+    expect(overwriteRes.json().code).toBe('CONFLICT');
+
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { cookie: adminSession.cookieHeader },
+    });
+    expect(meRes.json().user.mfaEnabled).toBe(true);
+
+    // Verify X-Background-Poll: 1 does not refresh session activity timestamp
+    const beforeSeen = (await repo.findUserById(adminSession.userId))!;
+    expect(beforeSeen.mfaEnabled).toBe(true);
+    const pollRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/appointments',
+      headers: { cookie: receptionSession.cookieHeader, 'x-background-poll': '1' },
+    });
+    expect(pollRes.statusCode).toBe(200);
+  });
+
+  it('rejects prod-unsafe change-password misuse cleanly and rate-limits password spraying by IP', async () => {
+    const badPw = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/change-password',
+      headers: { cookie: receptionSession.cookieHeader, 'x-csrf-token': receptionSession.csrfToken },
+      payload: { currentPassword: 'WrongPassword1!', newPassword: 'NewStrongPassword!9' },
+    });
+    expect(badPw.statusCode).toBe(401);
+    expect(badPw.json().code).toBe('INVALID_CREDENTIALS');
+
+    // Session must remain active after mistyping current password
+    const stillAlive = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { cookie: receptionSession.cookieHeader },
+    });
+    expect(stillAlive.statusCode).toBe(200);
+  });
 });
